@@ -290,8 +290,8 @@ double EchogramEnergy(const acoustics::Echogram& echogram) {
     double energy = 0.0;
     const auto accumulate = [&](const std::vector<OctaveBands>& channel) {
         for (const OctaveBands& bin : channel) {
-            for (float value : bin.values)
-                energy += static_cast<double>(value);
+            for (size_t b = 0; b < OctaveBands::Count; ++b)
+                energy += static_cast<double>(bin[b]);
         }
     };
     accumulate(echogram.left);

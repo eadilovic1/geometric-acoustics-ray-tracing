@@ -884,6 +884,144 @@ void TestSimdMathAndExp() {
     }
 }
 
+void TestOctaveBandsSimdAndAtDistance() {
+    Expect(sizeof(OctaveBands) == 32 && alignof(OctaveBands) == 32,
+           "OctaveBands is 32 bytes and 32-byte aligned");
+
+    const OctaveBands fromScalar(2.5f);
+    const OctaveBands fromArray(std::array<float, 7>{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f});
+    const OctaveBands fromArgs(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f);
+    Expect(fromScalar.values[7] == 0.0f && fromArray.values[7] == 0.0f && fromArgs.values[7] == 0.0f,
+           "OctaveBands constructors keep padding slot 7 at zero");
+
+    OctaveBands sentinel(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    sentinel.values[7] = 9999.0f;
+    Expect(Near(sentinel.Average(), 4.0, 1e-6), "OctaveBands::Average inspects only first 7 bands");
+    Expect(Near(sentinel.MaxEnergy(), 7.0, 1e-6), "OctaveBands::MaxEnergy inspects only first 7 bands");
+
+    const OctaveBands a(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    const OctaveBands b(0.5f, 1.5f, 2.0f, 0.25f, 1.0f, 2.0f, 3.0f);
+    const OctaveBands sum = a + b;
+    const OctaveBands diff = a - b;
+    const OctaveBands prod = a * b;
+    const OctaveBands scaled = 2.0f * a;
+    const OctaveBands clamped = OctaveBands(-1.0f, 0.5f, 2.0f, 0.1f, 0.2f, 0.3f, 0.4f).Clamped(0.2f, 0.8f);
+    bool opsOk = sum.values[7] == 0.0f && diff.values[7] == 0.0f && prod.values[7] == 0.0f
+        && scaled.values[7] == 0.0f && clamped.values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        opsOk = opsOk
+            && Near(sum[i], a[i] + b[i], 1e-6)
+            && Near(diff[i], a[i] - b[i], 1e-6)
+            && Near(prod[i], a[i] * b[i], 1e-6)
+            && Near(scaled[i], a[i] * 2.0f, 1e-6);
+    }
+    Expect(opsOk && Near(clamped[0], 0.2, 1e-6) && Near(clamped[2], 0.8, 1e-6),
+           "OctaveBands SIMD arithmetic and Clamped match scalar and preserve zero padding");
+
+    const AcousticMaterial mat("Mat", OctaveBands(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f), 0.1f,
+                               OctaveBands(0.05f, 0.0f, 0.1f, 0.0f, 0.6f, 0.5f, 0.0f));
+    const OctaveBands refl = mat.ReflectedEnergy();
+    bool reflOk = refl.values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        const float expected = std::max(0.0f, 1.0f - mat.absorption[i] - mat.transmission[i]);
+        reflOk = reflOk && Near(refl[i], expected, 1e-6);
+    }
+    Expect(reflOk, "AcousticMaterial::ReflectedEnergy computes SIMD reflection with zero padding");
+
+    acoustics::Settings s;
+    s.SetAirConditions({});
+    const OctaveBands e0(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    bool attenOk = true;
+    for (float dist : {0.0f, 5.0f, 50.0f, 500.0f}) {
+        const OctaveBands out = AttenuateAtDistance(e0, dist, s.airAbsorption);
+        if (out.values[7] != 0.0f) {
+            attenOk = false;
+        }
+        for (size_t i = 0; i < OctaveBands::Count; ++i) {
+            const double ref = static_cast<double>(e0[i])
+                * std::exp(-static_cast<double>(s.airAbsorption[i]) * static_cast<double>(dist));
+            const double rel = std::abs(static_cast<double>(out[i]) - ref) / ref;
+            if (rel >= 1e-5) {
+                attenOk = false;
+            }
+        }
+    }
+    Expect(attenOk, "AttenuateAtDistance SIMD matches std::exp within 1e-5");
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifyOctaveBandsAvx2(),
+               "OctaveBands AVX2 operators and ReflectedEnergy match scalar");
+        const OctaveBands avxOut = acoustics::simd::AttenuateAtDistanceAvx2(e0, 125.0f, s.airAbsorption);
+        bool avxAttenOk = avxOut.values[7] == 0.0f;
+        for (size_t i = 0; i < OctaveBands::Count; ++i) {
+            const double ref = static_cast<double>(e0[i])
+                * std::exp(-static_cast<double>(s.airAbsorption[i]) * 125.0);
+            const double rel = std::abs(static_cast<double>(avxOut[i]) - ref) / ref;
+            avxAttenOk = avxAttenOk && (rel < 1e-5);
+        }
+        Expect(avxAttenOk, "AttenuateAtDistanceAvx2 matches std::exp within 1e-5");
+    }
+}
+
+void TestEchogramMergeAndTraceStats() {
+    acoustics::TraceStats a;
+    a.emitted = 10;
+    a.segments = 100;
+    a.surfaceHits = 80;
+    a.earHits = 5;
+    a.leftEarHits = 2;
+    a.rightEarHits = 3;
+    a.headOcclusions = 1;
+    a.escaped = 4;
+    a.russianRouletteKills = 6;
+
+    acoustics::TraceStats b;
+    b.emitted = 15;
+    b.segments = 150;
+    b.surfaceHits = 120;
+    b.earHits = 7;
+    b.leftEarHits = 4;
+    b.rightEarHits = 3;
+    b.headOcclusions = 2;
+    b.escaped = 5;
+    b.russianRouletteKills = 9;
+
+    a += b;
+    Expect(a.emitted == 25 && a.segments == 250 && a.surfaceHits == 200 && a.earHits == 12
+               && a.leftEarHits == 6 && a.rightEarHits == 6 && a.headOcclusions == 3
+               && a.escaped == 9 && a.russianRouletteKills == 15,
+           "TraceStats::operator+= sums all counters");
+
+    acoustics::Echogram e1(0.05f, 1000.0f);
+    acoustics::Echogram e2(0.05f, 1000.0f);
+    e1.DepositByIndex(true, 3, OctaveBands(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f));
+    e2.DepositByIndex(true, 3, OctaveBands(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f));
+    e1.DepositByIndex(false, 10, OctaveBands(0.25f));
+    e2.DepositByIndex(false, 10, OctaveBands(0.75f));
+
+    e1.MergeFrom(e2);
+    bool mergeOk = e1.left[3].values[7] == 0.0f && e1.right[10].values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        mergeOk = mergeOk
+            && Near(e1.left[3][i], static_cast<float>(i + 1) * 1.5f, 1e-6)
+            && Near(e1.right[10][i], 1.0f, 1e-6);
+    }
+    Expect(mergeOk, "Echogram::MergeFrom sums left and right channels across all bands");
+
+    e1.MergeFrom(e1);
+    Expect(Near(e1.left[3][0], 3.0f, 1e-6) && Near(e1.right[10][0], 2.0f, 1e-6),
+           "Echogram::MergeFrom supports self-merge");
+
+    acoustics::Echogram mismatch(0.06f, 1000.0f);
+    bool threw = false;
+    try {
+        e1.MergeFrom(mismatch);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Expect(threw, "Echogram::MergeFrom rejects mismatched bin counts");
+}
+
 } // namespace
 
 int main() {
@@ -912,6 +1050,8 @@ int main() {
     TestSyntheticDemo(directory);
     TestCpuCapabilities();
     TestSimdMathAndExp();
+    TestOctaveBandsSimdAndAtDistance();
+    TestEchogramMergeAndTraceStats();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

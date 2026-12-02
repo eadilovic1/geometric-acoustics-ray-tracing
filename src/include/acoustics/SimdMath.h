@@ -393,4 +393,8 @@ void EvalExp8Batch(const float* input, float* output, size_t count);
 /// Caller must verify CpuSupportsAvx2AndFma() before invoking.
 [[nodiscard]] bool VerifyFloat8Ops();
 
+/// Accumulates `count` 32-byte-aligned 8-float packets (`dst[i] += src[i]`) using AVX2.
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+void AddAlignedFloat8ArraysAvx2(float* dst, const float* src, size_t packetCount);
+
 } // namespace acoustics::simd

@@ -153,6 +153,9 @@ struct Echogram {
         float tEnd,
         const OctaveBands& totalEnergy
     );
+
+    /// Accumulates bins from another echogram of matching sample rate and bin count.
+    void MergeFrom(const Echogram& other);
 };
 
 
@@ -232,6 +235,19 @@ struct TraceStats {
     uint64_t escaped = 0;
 
     uint64_t russianRouletteKills = 0;
+
+    TraceStats& operator+=(const TraceStats& other) noexcept {
+        emitted += other.emitted;
+        segments += other.segments;
+        surfaceHits += other.surfaceHits;
+        earHits += other.earHits;
+        leftEarHits += other.leftEarHits;
+        rightEarHits += other.rightEarHits;
+        headOcclusions += other.headOcclusions;
+        escaped += other.escaped;
+        russianRouletteKills += other.russianRouletteKills;
+        return *this;
+    }
 };
 
 /// One world-space segment of a captured ray path.

@@ -21,16 +21,7 @@ OctaveBands ApplyDirectAirAbsorption(
     float distance,
     const OctaveBands& airAbsorption
 ) {
-    OctaveBands result = energy;
-    const float d = std::max(0.0f, distance);
-
-    for (size_t b = 0; b < OctaveBands::Count; ++b) {
-        result[b] *= std::exp(
-            -std::max(0.0f, airAbsorption[b]) * d
-        );
-    }
-
-    return result;
+    return AttenuateAtDistance(energy, distance, airAbsorption);
 }
 
 OctaveBands CalculateHeadShadow(

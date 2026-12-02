@@ -142,34 +142,58 @@ OctaveBands AtDistance(
     float dist,
     const OctaveBands& air
 ) {
-    OctaveBands result;
-    const float d = std::max(0.0f, dist);
-    for (size_t i = 0; i < OctaveBands::Count; ++i) {
-        result[i] = energy[i] * std::exp(-std::max(0.0f, air[i]) * d);
-    }
-    return result;
+    return AttenuateAtDistance(energy, dist, air);
 }
 
 /// Najveća energija među frekvencijskim opsezima
 float MaxEnergy(const OctaveBands& e) {
-    return *std::max_element(e.values.begin(), e.values.end());
+    return e.MaxEnergy();
 }
 
 // ===========================================================================
 // DIO 4.3 - BINAURALNA DETEKCIJA TETIVE I ENERGIJSKI UPIS
 // ===========================================================================
 
+struct ReceiverCache {
+    glm::vec3 leftEar{0.0f};
+    glm::vec3 rightEar{0.0f};
+    glm::vec3 headCenter{0.0f};
+    float earRadius = 0.025f;
+    float headRadius = 0.0625f;
+    float Vd = 0.0f;
+    float invSpeedVd = 0.0f;
+    float invSpeedOfSound = 0.0f;
+    bool headShadow = true;
+    OctaveBands headTransmittance = OctaveBands::One();
+};
+
+ReceiverCache BuildReceiverCache(const Receiver& receiver, const Settings& settings) {
+    ReceiverCache cache;
+    cache.leftEar = receiver.LeftEar();
+    cache.rightEar = receiver.RightEar();
+    cache.headCenter = receiver.headCenter;
+    cache.earRadius = receiver.earRadius;
+    cache.headRadius = receiver.headRadius;
+    cache.Vd = (4.0f / 3.0f) * glm::pi<float>()
+        * receiver.earRadius * receiver.earRadius * receiver.earRadius;
+    cache.invSpeedOfSound = 1.0f / settings.speedOfSound;
+    cache.invSpeedVd = 1.0f / (settings.speedOfSound * cache.Vd);
+    cache.headShadow = receiver.headShadow;
+    cache.headTransmittance = (OctaveBands::One() - receiver.headMaterialAbsorption).Clamped(0.0f, 1.0f);
+    return cache;
+}
+
 void CheckReceiver(
     const AcousticRay& ray,
     float segmentLength,
-    const Receiver& receiver,
+    const ReceiverCache& cache,
     const Settings& settings,
     Echogram& out,
     TraceStats& stats
 ) {
     for (int side = 0; side < 2; ++side) {
         const bool isLeft = (side == 0);
-        const glm::vec3 ear = isLeft ? receiver.LeftEar() : receiver.RightEar();
+        const glm::vec3& ear = isLeft ? cache.leftEar : cache.rightEar;
 
         float nearT = 0.0f;
         float farT  = 0.0f;
@@ -178,7 +202,7 @@ void CheckReceiver(
         if (!IntersectSphere(
                 ray,
                 ear,
-                receiver.earRadius,
+                cache.earRadius,
                 0.0f,
                 segmentLength,
                 nearT,
@@ -204,49 +228,41 @@ void CheckReceiver(
         const float midT = (nearT + farT) * 0.5f;
 
         // Provjera fizikalnog ILD zasjenjenja sferom glave (koža/kosa)
-        OctaveBands shadowFactor = OctaveBands::One();
-        if (receiver.headShadow) {
+        bool occluded = false;
+        if (cache.headShadow) {
             float headNear = 0.0f;
             float headFar  = 0.0f;
 
             if (IntersectSphere(
                     ray,
-                    receiver.headCenter,
-                    receiver.headRadius,
+                    cache.headCenter,
+                    cache.headRadius,
                     0.0f,
                     segmentLength,
                     headNear,
                     headFar
                 ) && headNear + 1e-4f < nearT) {
-                
                 ++stats.headOcclusions;
-                // Frekvencijski zavisna apsorpcija tkiva glave (koža i kosa):
-                // Niske frekvencije prolaze (difrakcija), visoke se guše
-                for (size_t b = 0; b < OctaveBands::Count; ++b) {
-                    const float trans = 1.0f - receiver.headMaterialAbsorption[b];
-                    shadowFactor[b] = std::clamp(trans, 0.0f, 1.0f);
-                }
+                occluded = true;
             }
         }
 
         // Energija na sredini tetive nakon prolaska kroz zrak
-        const OctaveBands arrivingEnergy = AtDistance(
+        const OctaveBands attenuated = AtDistance(
             ray.energy,
             midT,
             settings.airAbsorption
-        ) * shadowFactor;
-
-        // Zapremina detektora sfere uha: Vd = (4/3) * pi * rd^3
-        const float Vd = (4.0f / 3.0f) * glm::pi<float>() * std::pow(receiver.earRadius, 3.0f);
+        );
+        const OctaveBands arrivingEnergy = occluded ? (attenuated * cache.headTransmittance) : attenuated;
 
         // Fizikalna gustina energije prema teoretskoj osnovi:
         // Delta E_b = (E_b * l) / (c * Vd)
-        const float depositScale = chord / (settings.speedOfSound * Vd);
+        const float depositScale = chord * cache.invSpeedVd;
         const OctaveBands depositedEnergy = arrivingEnergy * depositScale;
 
         // Vremenski interval boravka unutar sfere uha: [tStart, tEnd]
-        const float tStart = (ray.distanceTraveled + nearT) / settings.speedOfSound;
-        const float tEnd   = (ray.distanceTraveled + farT)  / settings.speedOfSound;
+        const float tStart = (ray.distanceTraveled + nearT) * cache.invSpeedOfSound;
+        const float tEnd   = (ray.distanceTraveled + farT)  * cache.invSpeedOfSound;
 
         // Kontinuirani raspodijeljeni upis tetive u vremenske binove ehograma (48 kHz)
         out.DepositChordSpan(isLeft, tStart, tEnd, depositedEnergy);
@@ -457,6 +473,48 @@ void Echogram::DepositChordSpan(
     }
 }
 
+void Echogram::MergeFrom(const Echogram& other) {
+    if (this == &other) {
+        for (OctaveBands& bin : left) {
+            bin += bin;
+        }
+        for (OctaveBands& bin : right) {
+            bin += bin;
+        }
+        return;
+    }
+
+    if (left.size() != other.left.size() || right.size() != other.right.size() ||
+        std::abs(sampleRate - other.sampleRate) > 1e-3f) {
+        throw std::invalid_argument("Echogram dimensions or sample rate mismatch in MergeFrom");
+    }
+
+    if (CpuSupportsAvx2AndFma()) {
+        if (!left.empty()) {
+            simd::AddAlignedFloat8ArraysAvx2(
+                left.front().values.data(),
+                other.left.front().values.data(),
+                left.size()
+            );
+        }
+        if (!right.empty()) {
+            simd::AddAlignedFloat8ArraysAvx2(
+                right.front().values.data(),
+                other.right.front().values.data(),
+                right.size()
+            );
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < left.size(); ++i) {
+        left[i] += other.left[i];
+    }
+    for (size_t i = 0; i < right.size(); ++i) {
+        right[i] += other.right[i];
+    }
+}
+
 
 void Settings::SetAirConditions(const AirConditions& air) {
     const AirConditions defaults;
@@ -534,6 +592,7 @@ TraceStats Simulator::Run(
 
     TraceStats stats;
     std::mt19937 rng(cfg.randomSeed);
+    const ReceiverCache receiverCache = BuildReceiverCache(receiver, cfg);
 
     for (const auto& source : sources) {
         // Početna energija po zraci za ovaj izvor: E0 = power / N
@@ -616,7 +675,7 @@ if (cfg.enableDirectSound) {
 if (!cfg.enableDirectSound ||
     source.pattern != Source::Pattern::Omni ||
     ray.bounceCount > 0) {
-    CheckReceiver(ray, segment, receiver, cfg, echogram, stats);
+    CheckReceiver(ray, segment, receiverCache, cfg, echogram, stats);
 }
 
                 // Napredovanje zrake duž segmenta
