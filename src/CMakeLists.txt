@@ -51,7 +51,9 @@ add_library(${PROJECT_NAME} STATIC
         opengl/acoustics/AcousticGeometry.cpp
         
         opengl/acoustics/BVH.cpp
+        opengl/acoustics/CpuCapabilities.cpp
         opengl/acoustics/AcousticSimulation.cpp
+        opengl/acoustics/AcousticSimulationAVX2.cpp
         opengl/acoustics/DirectSound.cpp
         opengl/acoustics/RoomMetrics.cpp
 
@@ -63,6 +65,18 @@ add_library(${PROJECT_NAME} STATIC
         opengl/ui/RendererUI.cpp
         
 )
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i686|x86")
+    if(MSVC)
+        set_source_files_properties(opengl/acoustics/AcousticSimulationAVX2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
+        )
+    else()
+        set_source_files_properties(opengl/acoustics/AcousticSimulationAVX2.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma"
+        )
+    endif()
+endif()
 
 target_include_directories(${PROJECT_NAME} PUBLIC
     include

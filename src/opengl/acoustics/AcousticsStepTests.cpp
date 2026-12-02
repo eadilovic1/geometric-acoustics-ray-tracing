@@ -3,6 +3,8 @@
 #include "acoustics/AudioEngine.h"
 #include "acoustics/BVH.h"
 #include "acoustics/BandpassFilter.h"
+#include "acoustics/CpuCapabilities.h"
+#include "acoustics/SimdMath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -722,6 +724,166 @@ void TestSyntheticDemo(const std::filesystem::path& directory) {
            "demo does not play unless playback is requested");
 }
 
+void TestCpuCapabilities() {
+    const bool sse2 = acoustics::CpuSupportsSse2();
+    const bool avx2Fma = acoustics::CpuSupportsAvx2AndFma();
+    std::cout << "  CPU capabilities: SSE2=" << (sse2 ? "yes" : "no")
+              << " AVX2+FMA=" << (avx2Fma ? "yes" : "no")
+              << " resolved=" << acoustics::ExecutionBackendName(
+                     acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto))
+              << "\n";
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
+    Expect(sse2, "x86_64 always reports SSE2 support");
+#endif
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Serial)
+               == acoustics::ExecutionBackend::Serial,
+           "Serial backend resolves to Serial");
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Sse2)
+               == (sse2 ? acoustics::ExecutionBackend::Sse2 : acoustics::ExecutionBackend::Serial),
+           "Sse2 backend resolves cleanly with CPU fallback");
+    const auto expectedAuto = avx2Fma
+        ? acoustics::ExecutionBackend::Avx2
+        : (sse2 ? acoustics::ExecutionBackend::Sse2 : acoustics::ExecutionBackend::Serial);
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto) == expectedAuto,
+           "Auto backend matches runtime CPUID capabilities");
+
+    acoustics::Settings defaultSettings;
+    Expect(defaultSettings.backend == acoustics::ExecutionBackend::Auto,
+           "Settings::backend defaults to Auto");
+}
+
+void TestSimdMathAndExp() {
+#if ACOUSTICS_HAS_SSE2
+    using acoustics::simd::Float4;
+    using acoustics::simd::ScopedDenormalsOff;
+
+    {
+        const unsigned int beforeCsr = _mm_getcsr();
+        {
+            ScopedDenormalsOff guard;
+            const unsigned int duringCsr = _mm_getcsr();
+            Expect((duringCsr & _MM_FLUSH_ZERO_MASK) == _MM_FLUSH_ZERO_ON,
+                   "ScopedDenormalsOff enables FTZ");
+#ifdef _MM_DENORMALS_ZERO_MASK
+            Expect((duringCsr & _MM_DENORMALS_ZERO_MASK) == _MM_DENORMALS_ZERO_ON,
+                   "ScopedDenormalsOff enables DAZ");
+#endif
+        }
+        Expect(_mm_getcsr() == beforeCsr, "ScopedDenormalsOff restores MXCSR on destruction");
+    }
+
+    {
+        alignas(16) const float aData[4] = {-2.0f, 0.0f, 3.0f, 9.0f};
+        alignas(16) const float bData[4] = {4.0f, 2.0f, -1.0f, 3.0f};
+        alignas(16) float out[4] = {};
+
+        const Float4 a = Float4::Load(aData);
+        const Float4 b = Float4::LoadU(bData);
+        const Float4 c = Float4::Set1(1.5f);
+
+        (a + b).Store(out);
+        bool arithOk = true;
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] + bData[i], 1e-6);
+        }
+        (a - b).StoreU(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] - bData[i], 1e-6);
+        }
+        Fma(a, b, c).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] * bData[i] + 1.5f, 1e-5);
+        }
+        (a / b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] / bData[i], 1e-6);
+        }
+        Min(a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::min(aData[i], bData[i]);
+        }
+        Max(a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::max(aData[i], bData[i]);
+        }
+        Abs(a).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::abs(aData[i]);
+        }
+        Sqrt(Abs(a)).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], std::sqrt(std::abs(aData[i])), 1e-6);
+        }
+        Rcp(b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], 1.0f / bData[i], 2e-3);
+        }
+        const Float4 mask = a > Float4::Zero();
+        arithOk = arithOk && (MoveMask(mask) == 0b1100);
+        Blend(mask, a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == (aData[i] > 0.0f ? aData[i] : bData[i]);
+        }
+        Expect(arithOk, "Float4 arithmetic, masking, blend, and FMA operations match scalar");
+    }
+
+    {
+        constexpr int kSteps = 40000;
+        double maxRelErr4 = 0.0;
+        for (int i = 0; i < kSteps; i += 4) {
+            alignas(16) float in[4]{};
+            alignas(16) float out[4]{};
+            for (int lane = 0; lane < 4; ++lane) {
+                const double t = static_cast<double>(i + lane) / static_cast<double>(kSteps - 1);
+                in[lane] = static_cast<float>(-80.0 * (1.0 - t));
+            }
+            acoustics::simd::Exp4(Float4::Load(in)).Store(out);
+            for (int lane = 0; lane < 4; ++lane) {
+                const double ref = std::exp(static_cast<double>(in[lane]));
+                const double rel = std::abs(static_cast<double>(out[lane]) - ref) / ref;
+                maxRelErr4 = std::max(maxRelErr4, rel);
+            }
+        }
+        alignas(16) float clampOut[4]{};
+        acoustics::simd::Exp4(Float4::Set(-100.0f, -87.0f, 0.0f, 1.0f)).Store(clampOut);
+        std::cout << "  Exp4 max relative error on [-80, 0]: " << maxRelErr4 << "\n";
+        Expect(maxRelErr4 < 1e-5, "Exp4 relative error < 1e-5 on [-80, 0]");
+        Expect(std::isfinite(clampOut[0]) && clampOut[0] > 0.0f && Near(clampOut[2], 1.0f, 1e-6),
+               "Exp4 safely clamps extreme negative inputs and preserves exp(0) = 1");
+    }
+#endif
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifyFloat8Ops(),
+               "Float8 arithmetic, masking, blend, and FMA operations match scalar");
+
+        constexpr std::size_t kSamples = 40003; // deliberately includes non-multiple-of-8 tail
+        std::vector<float> inputs(kSamples);
+        std::vector<float> outputs(kSamples);
+        for (std::size_t i = 0; i < kSamples; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kSamples - 1);
+            inputs[i] = static_cast<float>(-80.0 * (1.0 - t));
+        }
+        acoustics::simd::EvalExp8Batch(inputs.data(), outputs.data(), inputs.size());
+
+        double maxRelErr8 = 0.0;
+        for (std::size_t i = 0; i < kSamples; ++i) {
+            const double ref = std::exp(static_cast<double>(inputs[i]));
+            const double rel = std::abs(static_cast<double>(outputs[i]) - ref) / ref;
+            maxRelErr8 = std::max(maxRelErr8, rel);
+        }
+
+        const std::vector<float> edgeInputs = {-100.0f, -87.0f, -0.5f, 0.0f, 1.0f};
+        std::vector<float> edgeOutputs(edgeInputs.size(), 0.0f);
+        acoustics::simd::EvalExp8Batch(edgeInputs.data(), edgeOutputs.data(), edgeInputs.size());
+        std::cout << "  Exp8 max relative error on [-80, 0]: " << maxRelErr8 << "\n";
+        Expect(maxRelErr8 < 1e-5, "Exp8 relative error < 1e-5 on [-80, 0]");
+        Expect(std::isfinite(edgeOutputs[0]) && edgeOutputs[0] > 0.0f && Near(edgeOutputs[3], 1.0f, 1e-6),
+               "Exp8 safely clamps extreme negative inputs and preserves exp(0) = 1");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -748,6 +910,8 @@ int main() {
     std::filesystem::create_directories(directory);
     TestWavRoundTrip(directory);
     TestSyntheticDemo(directory);
+    TestCpuCapabilities();
+    TestSimdMathAndExp();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

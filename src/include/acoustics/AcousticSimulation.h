@@ -3,6 +3,7 @@
 #include "acoustics/BVH.h"
 #include "acoustics/AcousticMaterial.h"
 #include "acoustics/AcousticRay.h"
+#include "acoustics/CpuCapabilities.h"
 #include "scene/Light.h"
 
 #include <glm/glm.hpp>
@@ -206,6 +207,9 @@ struct Settings {
 
     // Omogucava posebno racunanje direktnog zvuka.
 bool enableDirectSound = false;
+
+    using ExecutionBackend = acoustics::ExecutionBackend;
+    ExecutionBackend backend = ExecutionBackend::Auto;
 };
 
 
