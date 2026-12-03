@@ -7,12 +7,25 @@
 #include <cstdint>
 #include <limits>
 
+/// SoA packet of up to 4 triangles for branchless 4-wide SSE2 Möller–Trumbore leaf tests.
+/// Unused slots are zero-initialized so det == 0 and |det| >= kEpsilon rejects them branchlessly.
+struct alignas(16) TrianglePacket4 {
+    float v0x[4]{}, v0y[4]{}, v0z[4]{};
+    float e1x[4]{}, e1y[4]{}, e1z[4]{}; // Precomputed: v1 - v0
+    float e2x[4]{}, e2y[4]{}, e2z[4]{}; // Precomputed: v2 - v0
+    float nx[4]{},  ny[4]{},  nz[4]{};  // Precomputed face normal
+    uint32_t materialId[4]{};
+    uint32_t originalTriIndex[4]{};
+};
+static_assert(sizeof(TrianglePacket4) == 224, "TrianglePacket4 must remain packed at 224 bytes");
+static_assert(alignof(TrianglePacket4) == 16, "TrianglePacket4 must be 16-byte aligned for SSE2 loads");
+
 /// Node in the linear BVH acceleration structure.
 /// Aligned to 32 bytes for CPU cache line efficiency (exactly 2 nodes per 64-byte cache line).
 struct alignas(32) BVHNode {
     AABB bounds; // 24 bytes
     union {
-        uint32_t primitivesOffset;   // Leaf: offset into triangle array
+        uint32_t packetOffset;       // Leaf: index of first TrianglePacket4 in m_trianglePackets
         uint32_t secondChildOffset;  // Interior: index of right child (left child is always nodeIndex + 1)
     };                               // 4 bytes
     uint16_t primitiveCount = 0;     // 2 bytes (0 for interior node, >0 for leaf)
@@ -65,6 +78,8 @@ public:
 
     [[nodiscard]] const std::vector<BVHNode>& GetNodes() const { return m_nodes; }
     [[nodiscard]] const std::vector<AcousticTriangle>& GetTriangles() const { return m_triangles; }
+    [[nodiscard]] const std::vector<TrianglePacket4>& GetTrianglePackets() const { return m_trianglePackets; }
+    [[nodiscard]] size_t GetPacketCount() const { return m_trianglePackets.size(); }
 
 private:
     struct BuildPrimitive {
@@ -92,4 +107,5 @@ private:
 
     std::vector<BVHNode> m_nodes;
     std::vector<AcousticTriangle> m_triangles;
+    std::vector<TrianglePacket4> m_trianglePackets;
 };

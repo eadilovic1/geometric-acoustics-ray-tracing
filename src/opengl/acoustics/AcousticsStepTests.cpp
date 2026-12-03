@@ -1022,6 +1022,113 @@ void TestEchogramMergeAndTraceStats() {
     Expect(threw, "Echogram::MergeFrom rejects mismatched bin counts");
 }
 
+void TestBvhTrianglePacket4Parity() {
+    Expect(sizeof(TrianglePacket4) == 224 && alignof(TrianglePacket4) == 16 && sizeof(BVHNode) == 32,
+           "TrianglePacket4 (224 B, 16-B aligned) and BVHNode (32 B) layouts match");
+
+    const auto verifyAgainstScalar = [](const std::vector<AcousticTriangle>& tris,
+                                        const std::vector<AcousticRay>& rays,
+                                        float tMin,
+                                        float tMax,
+                                        const std::string& label) {
+        BVH bvh;
+        bvh.Build(tris);
+        bool allMatch = bvh.IsValid() && bvh.GetTriangleCount() == tris.size() && bvh.GetPacketCount() >= 1;
+
+        for (const AcousticRay& ray : rays) {
+            bool scalarAny = false;
+            float scalarClosest = tMax;
+            uint32_t scalarMat = 0;
+            glm::vec3 scalarNormal{0.0f};
+            for (const AcousticTriangle& tri : tris) {
+                float t = 0.0f, u = 0.0f, v = 0.0f;
+                if (IntersectTriangle(ray, tri, tMin, scalarClosest, t, u, v)) {
+                    scalarAny = true;
+                    scalarClosest = t;
+                    scalarMat = tri.materialId;
+                    scalarNormal = (glm::dot(ray.direction, tri.normal) < 0.0f) ? tri.normal : -tri.normal;
+                }
+            }
+
+            const AcousticHit hit = bvh.Intersect(ray, tMin, tMax);
+            const bool anyHit = bvh.IntersectAny(ray, tMin, tMax);
+            if (hit.HasHit() != scalarAny || anyHit != scalarAny) {
+                allMatch = false;
+                break;
+            }
+            if (scalarAny) {
+                if (std::abs(hit.distance - scalarClosest) > 1e-4f ||
+                    hit.materialId != scalarMat ||
+                    glm::length(hit.normal - scalarNormal) > 1e-4f ||
+                    glm::length(hit.point - ray.PointAt(scalarClosest)) > 1e-4f) {
+                    allMatch = false;
+                    break;
+                }
+            }
+        }
+        Expect(allMatch, label);
+    };
+
+    // Leaf sizes 1..8 and 12 (coincident centroids force multi-packet leaf > 4 triangles).
+    for (int count : {1, 2, 3, 4, 5, 6, 7, 8, 12}) {
+        std::vector<AcousticTriangle> tris;
+        tris.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const float z = 1.0f + 0.5f * static_cast<float>(i);
+            if (count >= 4 && i == count - 1) {
+                // Include a degenerate zero-area triangle inside the leaf to verify |det| >= eps filtering.
+                tris.emplace_back(glm::vec3{0.0f, 0.0f, z}, glm::vec3{0.0f, 0.0f, z}, glm::vec3{0.0f, 0.0f, z}, 99u);
+            } else if (count == 12) {
+                // Distinct tilted planes with identical centroid (1/3, 0, 2.0) force a single 12-tri leaf
+                // without coplanar distance ties.
+                const float d = 0.05f * static_cast<float>(i);
+                tris.emplace_back(glm::vec3{-1.0f, -1.0f, 2.0f - d},
+                                  glm::vec3{2.0f, -1.0f, 2.0f - d},
+                                  glm::vec3{0.0f, 2.0f, 2.0f + 2.0f * d},
+                                  static_cast<uint32_t>(i + 1));
+            } else {
+                tris.emplace_back(glm::vec3{-1.0f, -1.0f, z}, glm::vec3{2.0f, -1.0f, z}, glm::vec3{0.0f, 2.0f, z},
+                                  static_cast<uint32_t>(i + 1));
+            }
+        }
+
+        std::vector<AcousticRay> rays;
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f});   // front hit
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 20.0f}, glm::vec3{0.0f, 0.0f, -1.0f}); // back-face hit
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 1.0f}, glm::vec3{1.0f, 0.0f, 0.0f});   // parallel (det == 0)
+        rays.emplace_back(glm::vec3{5.0f, 5.0f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f});   // miss outside AABB
+        rays.emplace_back(glm::vec3{-0.5f, -0.5f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f}); // near corner
+        verifyAgainstScalar(tris, rays, 0.001f, 100.0f,
+                            "BVH TrianglePacket4 matches scalar for leaf count " + std::to_string(count));
+    }
+
+    // Shoebox room + interior baffle tested with 500 multi-directional rays.
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    AcousticSceneGeometry scene;
+    scene.AddShoeboxRoom({10.0f, 4.0f, 8.0f},
+                         materials.GetMaterialId("Carpet"),
+                         materials.GetMaterialId("Plasterboard"),
+                         materials.GetMaterialId("Concrete"),
+                         {0.0f, 2.0f, 0.0f});
+    scene.AddQuad({-1.5f, 0.2f, 0.5f}, {1.5f, 0.2f, 0.5f}, {1.5f, 2.8f, 0.5f}, {-1.5f, 2.8f, 0.5f},
+                  materials.GetMaterialId("WoodPanels"));
+    scene.Finalize();
+
+    std::vector<AcousticRay> omniRays;
+    omniRays.reserve(500);
+    const float golden = 1.0f + std::sqrt(5.0f);
+    for (int i = 0; i < 500; ++i) {
+        const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / 500.0f;
+        const float sinT = std::sqrt(std::max(0.0f, 1.0f - z * z));
+        const float phi = 3.14159265f * golden * static_cast<float>(i);
+        const glm::vec3 dir{sinT * std::cos(phi), sinT * std::sin(phi), z};
+        const glm::vec3 origin{0.3f * std::sin(phi), 1.7f + 0.4f * z, -0.8f};
+        omniRays.emplace_back(origin, dir);
+    }
+    verifyAgainstScalar(scene.GetTriangles(), omniRays, 0.001f, 1000.0f,
+                        "BVH TrianglePacket4 matches scalar across 500 omni rays in baffled room");
+}
+
 } // namespace
 
 int main() {
@@ -1052,6 +1159,7 @@ int main() {
     TestSimdMathAndExp();
     TestOctaveBandsSimdAndAtDistance();
     TestEchogramMergeAndTraceStats();
+    TestBvhTrianglePacket4Parity();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

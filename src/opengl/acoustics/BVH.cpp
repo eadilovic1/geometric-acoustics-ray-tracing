@@ -1,6 +1,8 @@
 #include "acoustics/BVH.h"
+#include "acoustics/SimdMath.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -12,11 +14,178 @@ namespace {
     return 2.0f * (d.x * d.y + d.y * d.z + d.z * d.x);
 }
 
+#if ACOUSTICS_HAS_SSE2
+template <bool AnyHit>
+[[nodiscard]] inline bool IntersectTrianglePacket4Impl(
+    const TrianglePacket4& pkt,
+    const acoustics::simd::Float4& ox,
+    const acoustics::simd::Float4& oy,
+    const acoustics::simd::Float4& oz,
+    const acoustics::simd::Float4& dx,
+    const acoustics::simd::Float4& dy,
+    const acoustics::simd::Float4& dz,
+    const acoustics::simd::Float4& tMinVec,
+    float& closestDistance,
+    AcousticHit* closestHit
+) {
+    using acoustics::simd::Abs;
+    using acoustics::simd::Blend;
+    using acoustics::simd::Float4;
+    using acoustics::simd::MoveMask;
+
+    constexpr float kEpsilon = 1e-8f;
+    const Float4 epsVec = Float4::Set1(kEpsilon);
+    const Float4 zeroVec = Float4::Zero();
+    const Float4 signBit = Float4::Set1(-0.0f);
+
+    const Float4 e1x = Float4::Load(pkt.e1x);
+    const Float4 e1y = Float4::Load(pkt.e1y);
+    const Float4 e1z = Float4::Load(pkt.e1z);
+    const Float4 e2x = Float4::Load(pkt.e2x);
+    const Float4 e2y = Float4::Load(pkt.e2y);
+    const Float4 e2z = Float4::Load(pkt.e2z);
+
+    // pvec = cross(dir, e2)
+    const Float4 pvecX = dy * e2z - dz * e2y;
+    const Float4 pvecY = dz * e2x - dx * e2z;
+    const Float4 pvecZ = dx * e2y - dy * e2x;
+
+    // det = dot(e1, pvec) — empty zero-padded slots yield det == 0 and are rejected here.
+    const Float4 det = e1x * pvecX + e1y * pvecY + e1z * pvecZ;
+    const Float4 signMask = det & signBit;
+    const Float4 absDet = det ^ signMask;
+    const Float4 detValid = absDet >= epsVec;
+    if (MoveMask(detValid) == 0) {
+        return false;
+    }
+
+    const Float4 v0x = Float4::Load(pkt.v0x);
+    const Float4 v0y = Float4::Load(pkt.v0y);
+    const Float4 v0z = Float4::Load(pkt.v0z);
+
+    // tvec = origin - v0
+    const Float4 tvecX = ox - v0x;
+    const Float4 tvecY = oy - v0y;
+    const Float4 tvecZ = oz - v0z;
+
+    // Division-free barycentric u test: uNum = dot(tvec, pvec) * sign(det) in [0, absDet].
+    const Float4 uNum = (tvecX * pvecX + tvecY * pvecY + tvecZ * pvecZ) ^ signMask;
+    const Float4 uValid = detValid & (uNum >= zeroVec) & (uNum <= absDet);
+    if (MoveMask(uValid) == 0) {
+        return false;
+    }
+
+    // qvec = cross(tvec, e1)
+    const Float4 qvecX = tvecY * e1z - tvecZ * e1y;
+    const Float4 qvecY = tvecZ * e1x - tvecX * e1z;
+    const Float4 qvecZ = tvecX * e1y - tvecY * e1x;
+
+    // Division-free barycentric v and (u + v <= 1) test.
+    const Float4 vNum = (dx * qvecX + dy * qvecY + dz * qvecZ) ^ signMask;
+    const Float4 uvValid = uValid & (vNum >= zeroVec) & ((uNum + vNum) <= absDet);
+    if (MoveMask(uvValid) == 0) {
+        return false;
+    }
+
+    // Division-free t range test; IntersectAny finishes with zero divisions.
+    const Float4 tNum = (e2x * qvecX + e2y * qvecY + e2z * qvecZ) ^ signMask;
+    const Float4 maxDistVec = Float4::Set1(closestDistance);
+    const Float4 valid = uvValid & (tNum >= (tMinVec * absDet)) & (tNum <= (maxDistVec * absDet));
+    const int hitMask = MoveMask(valid);
+    if (hitMask == 0) {
+        return false;
+    }
+
+    if constexpr (AnyHit) {
+        return true;
+    } else {
+        const Float4 oneVec = Float4::Set1(1.0f);
+        const Float4 invAbsDet = oneVec / Blend(valid, absDet, oneVec);
+        const Float4 t = tNum * invAbsDet;
+
+        const Float4 infVec = Float4::Set1(std::numeric_limits<float>::infinity());
+        const Float4 tCand = Blend(valid, t, infVec);
+
+        // Horizontal min across 4 lanes in pure SSE2.
+        const __m128 shuf1  = _mm_shuffle_ps(tCand.v, tCand.v, _MM_SHUFFLE(2, 3, 0, 1));
+        const __m128 min1   = _mm_min_ps(tCand.v, shuf1);
+        const __m128 shuf2  = _mm_shuffle_ps(min1, min1, _MM_SHUFFLE(1, 0, 3, 2));
+        const __m128 minAll = _mm_min_ps(min1, shuf2);
+
+        const int eqMask = _mm_movemask_ps(_mm_cmpeq_ps(tCand.v, minAll));
+        const int winner = std::countr_zero(static_cast<unsigned>(eqMask & hitMask));
+
+        const float minDistHit = std::min(closestDistance, _mm_cvtss_f32(minAll));
+
+        alignas(16) float uArr[4], vArr[4], invDetArr[4];
+        uNum.Store(uArr);
+        vNum.Store(vArr);
+        invAbsDet.Store(invDetArr);
+
+        closestDistance = minDistHit;
+        closestHit->distance = minDistHit;
+        closestHit->u = uArr[winner] * invDetArr[winner];
+        closestHit->v = vArr[winner] * invDetArr[winner];
+        closestHit->triangleIndex = pkt.originalTriIndex[winner];
+        closestHit->materialId = pkt.materialId[winner];
+        closestHit->normal = glm::vec3(pkt.nx[winner], pkt.ny[winner], pkt.nz[winner]);
+        return true;
+    }
+}
+#else
+template <bool AnyHit>
+[[nodiscard]] inline bool IntersectTrianglePacketScalarImpl(
+    const TrianglePacket4& pkt,
+    const AcousticRay& ray,
+    float tMin,
+    float& closestDistance,
+    AcousticHit* closestHit
+) {
+    constexpr float kEpsilon = 1e-8f;
+    bool anyHit = false;
+    for (int lane = 0; lane < 4; ++lane) {
+        const glm::vec3 e1(pkt.e1x[lane], pkt.e1y[lane], pkt.e1z[lane]);
+        const glm::vec3 e2(pkt.e2x[lane], pkt.e2y[lane], pkt.e2z[lane]);
+        const glm::vec3 pvec = glm::cross(ray.direction, e2);
+        const float det = glm::dot(e1, pvec);
+        if (std::abs(det) < kEpsilon) continue;
+
+        const float invDet = 1.0f / det;
+        const glm::vec3 v0(pkt.v0x[lane], pkt.v0y[lane], pkt.v0z[lane]);
+        const glm::vec3 tvec = ray.origin - v0;
+        const float u = glm::dot(tvec, pvec) * invDet;
+        if (u < 0.0f || u > 1.0f) continue;
+
+        const glm::vec3 qvec = glm::cross(tvec, e1);
+        const float v = glm::dot(ray.direction, qvec) * invDet;
+        if (v < 0.0f || (u + v) > 1.0f) continue;
+
+        const float t = glm::dot(e2, qvec) * invDet;
+        if (t < tMin || t > closestDistance) continue;
+
+        if constexpr (AnyHit) {
+            return true;
+        } else {
+            closestDistance = t;
+            closestHit->distance = t;
+            closestHit->u = u;
+            closestHit->v = v;
+            closestHit->triangleIndex = pkt.originalTriIndex[lane];
+            closestHit->materialId = pkt.materialId[lane];
+            closestHit->normal = glm::vec3(pkt.nx[lane], pkt.ny[lane], pkt.nz[lane]);
+            anyHit = true;
+        }
+    }
+    return anyHit;
+}
+#endif
+
 } // namespace
 
 void BVH::Clear() {
     m_nodes.clear();
     m_triangles.clear();
+    m_trianglePackets.clear();
 }
 
 void BVH::Build(const AcousticSceneGeometry& sceneGeometry) {
@@ -39,6 +208,7 @@ void BVH::Build(std::vector<AcousticTriangle> triangles) {
     }
 
     m_nodes.reserve(2 * triCount + 1);
+    m_trianglePackets.reserve((triCount + 3) / 4 + 1);
     std::vector<AcousticTriangle> orderedTriangles;
     orderedTriangles.reserve(triCount);
 
@@ -46,8 +216,8 @@ void BVH::Build(std::vector<AcousticTriangle> triangles) {
 
     m_triangles = std::move(orderedTriangles);
 
-    spdlog::info("[BVH] Built {} nodes (leaves: {}, max depth: {}) for {} triangles. Bounds: [{:.2f}, {:.2f}, {:.2f}] to [{:.2f}, {:.2f}, {:.2f}]",
-                 m_nodes.size(), GetLeafCount(), GetMaxDepth(), m_triangles.size(),
+    spdlog::info("[BVH] Built {} nodes (leaves: {}, packets: {}, max depth: {}) for {} triangles. Bounds: [{:.2f}, {:.2f}, {:.2f}] to [{:.2f}, {:.2f}, {:.2f}]",
+                 m_nodes.size(), GetLeafCount(), m_trianglePackets.size(), GetMaxDepth(), m_triangles.size(),
                  m_nodes[0].bounds.min.x, m_nodes[0].bounds.min.y, m_nodes[0].bounds.min.z,
                  m_nodes[0].bounds.max.x, m_nodes[0].bounds.max.y, m_nodes[0].bounds.max.z);
 }
@@ -72,14 +242,46 @@ uint32_t BVH::RecursiveBuild(std::vector<BuildPrimitive>& prims,
     }
     m_nodes[nodeIndex].bounds = nodeBounds;
 
-    // Helper to turn current node into a leaf
+    // Helper to turn current node into a leaf and pack triangles into TrianglePacket4 SoA blocks.
     auto makeLeaf = [&]() -> uint32_t {
-        m_nodes[nodeIndex].primitivesOffset = static_cast<uint32_t>(orderedTriangles.size());
-        m_nodes[nodeIndex].primitiveCount = static_cast<uint16_t>(count);
-        m_nodes[nodeIndex].axis = 0;
+        const uint32_t triOffset = static_cast<uint32_t>(orderedTriangles.size());
         for (uint32_t i = start; i < end; ++i) {
             orderedTriangles.push_back(sourceTriangles[prims[i].triangleIndex]);
         }
+
+        const uint32_t firstPacket = static_cast<uint32_t>(m_trianglePackets.size());
+        for (uint32_t base = 0; base < count; base += 4) {
+            TrianglePacket4 pkt{};
+            const uint32_t laneCount = std::min<uint32_t>(4u, count - base);
+            for (uint32_t lane = 0; lane < laneCount; ++lane) {
+                const uint32_t orderedIdx = triOffset + base + lane;
+                const AcousticTriangle& tri = orderedTriangles[orderedIdx];
+                const glm::vec3 e1 = tri.v1 - tri.v0;
+                const glm::vec3 e2 = tri.v2 - tri.v0;
+                pkt.v0x[lane] = tri.v0.x;
+                pkt.v0y[lane] = tri.v0.y;
+                pkt.v0z[lane] = tri.v0.z;
+                pkt.e1x[lane] = e1.x;
+                pkt.e1y[lane] = e1.y;
+                pkt.e1z[lane] = e1.z;
+                pkt.e2x[lane] = e2.x;
+                pkt.e2y[lane] = e2.y;
+                pkt.e2z[lane] = e2.z;
+                pkt.nx[lane]  = tri.normal.x;
+                pkt.ny[lane]  = tri.normal.y;
+                pkt.nz[lane]  = tri.normal.z;
+                pkt.materialId[lane] = tri.materialId;
+                pkt.originalTriIndex[lane] = orderedIdx;
+            }
+            for (uint32_t lane = laneCount; lane < 4; ++lane) {
+                pkt.originalTriIndex[lane] = std::numeric_limits<uint32_t>::max();
+            }
+            m_trianglePackets.push_back(pkt);
+        }
+
+        m_nodes[nodeIndex].packetOffset = firstPacket;
+        m_nodes[nodeIndex].primitiveCount = static_cast<uint16_t>(count);
+        m_nodes[nodeIndex].axis = 0;
         return nodeIndex;
     };
 
@@ -202,6 +404,17 @@ AcousticHit BVH::Intersect(const AcousticRay& ray, float tMin, float tMax) const
 
     float closestDistance = tMax;
 
+#if ACOUSTICS_HAS_SSE2
+    using acoustics::simd::Float4;
+    const Float4 ox = Float4::Set1(ray.origin.x);
+    const Float4 oy = Float4::Set1(ray.origin.y);
+    const Float4 oz = Float4::Set1(ray.origin.z);
+    const Float4 dx = Float4::Set1(ray.direction.x);
+    const Float4 dy = Float4::Set1(ray.direction.y);
+    const Float4 dz = Float4::Set1(ray.direction.z);
+    const Float4 tMinVec = Float4::Set1(tMin);
+#endif
+
     uint32_t stack[64];
     int stackPtr = 0;
     stack[stackPtr++] = 0;
@@ -216,21 +429,18 @@ AcousticHit BVH::Intersect(const AcousticRay& ray, float tMin, float tMax) const
         }
 
         if (node.IsLeaf()) {
-            for (uint16_t i = 0; i < node.primitiveCount; ++i) {
-                const uint32_t triIdx = node.primitivesOffset + i;
-                const AcousticTriangle& tri = m_triangles[triIdx];
-
-                float t, u, v;
-                if (IntersectTriangle(ray, tri, tMin, closestDistance, t, u, v)) {
-                    closestDistance = t;
-                    closestHit.distance = t;
-                    closestHit.point = ray.PointAt(t);
-                    closestHit.u = u;
-                    closestHit.v = v;
-                    closestHit.triangleIndex = triIdx;
-                    closestHit.materialId = tri.materialId;
-                    closestHit.normal = (glm::dot(ray.direction, tri.normal) < 0.0f) ? tri.normal : -tri.normal;
-                }
+            const uint32_t packetBegin = node.packetOffset;
+            const uint32_t packetEnd = packetBegin + ((static_cast<uint32_t>(node.primitiveCount) + 3u) >> 2u);
+            for (uint32_t p = packetBegin; p < packetEnd; ++p) {
+#if ACOUSTICS_HAS_SSE2
+                (void)IntersectTrianglePacket4Impl<false>(
+                    m_trianglePackets[p], ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
+                );
+#else
+                (void)IntersectTrianglePacketScalarImpl<false>(
+                    m_trianglePackets[p], ray, tMin, closestDistance, &closestHit
+                );
+#endif
             }
         } else {
             const uint32_t leftChild = nodeIdx + 1;
@@ -249,11 +459,29 @@ AcousticHit BVH::Intersect(const AcousticRay& ray, float tMin, float tMax) const
         }
     }
 
+    if (closestHit.HasHit()) {
+        closestHit.point = ray.PointAt(closestHit.distance);
+        closestHit.normal = (glm::dot(ray.direction, closestHit.normal) < 0.0f)
+            ? closestHit.normal
+            : -closestHit.normal;
+    }
+
     return closestHit;
 }
 
 bool BVH::IntersectAny(const AcousticRay& ray, float tMin, float tMax) const {
     if (m_nodes.empty()) return false;
+
+#if ACOUSTICS_HAS_SSE2
+    using acoustics::simd::Float4;
+    const Float4 ox = Float4::Set1(ray.origin.x);
+    const Float4 oy = Float4::Set1(ray.origin.y);
+    const Float4 oz = Float4::Set1(ray.origin.z);
+    const Float4 dx = Float4::Set1(ray.direction.x);
+    const Float4 dy = Float4::Set1(ray.direction.y);
+    const Float4 dz = Float4::Set1(ray.direction.z);
+    const Float4 tMinVec = Float4::Set1(tMin);
+#endif
 
     uint32_t stack[64];
     int stackPtr = 0;
@@ -269,12 +497,20 @@ bool BVH::IntersectAny(const AcousticRay& ray, float tMin, float tMax) const {
         }
 
         if (node.IsLeaf()) {
-            for (uint16_t i = 0; i < node.primitiveCount; ++i) {
-                const AcousticTriangle& tri = m_triangles[node.primitivesOffset + i];
-                float t, u, v;
-                if (IntersectTriangle(ray, tri, tMin, tMax, t, u, v)) {
+            const uint32_t packetBegin = node.packetOffset;
+            const uint32_t packetEnd = packetBegin + ((static_cast<uint32_t>(node.primitiveCount) + 3u) >> 2u);
+            for (uint32_t p = packetBegin; p < packetEnd; ++p) {
+#if ACOUSTICS_HAS_SSE2
+                if (IntersectTrianglePacket4Impl<true>(
+                        m_trianglePackets[p], ox, oy, oz, dx, dy, dz, tMinVec, tMax, nullptr)) {
                     return true;
                 }
+#else
+                if (IntersectTrianglePacketScalarImpl<true>(
+                        m_trianglePackets[p], ray, tMin, tMax, nullptr)) {
+                    return true;
+                }
+#endif
             }
         } else {
             const uint32_t leftChild = nodeIdx + 1;
