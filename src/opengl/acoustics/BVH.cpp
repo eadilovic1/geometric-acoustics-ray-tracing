@@ -132,6 +132,104 @@ template <bool AnyHit>
         return true;
     }
 }
+
+[[nodiscard]] inline int IntersectAABB4(
+    const BVH4Node& node,
+    const acoustics::simd::Float4& ox,
+    const acoustics::simd::Float4& oy,
+    const acoustics::simd::Float4& oz,
+    const acoustics::simd::Float4& ix,
+    const acoustics::simd::Float4& iy,
+    const acoustics::simd::Float4& iz,
+    const acoustics::simd::Float4& tMinVec,
+    const acoustics::simd::Float4& tMaxVec,
+    float* outTNear4
+) {
+    using acoustics::simd::AndNot;
+    using acoustics::simd::Float4;
+    using acoustics::simd::Max;
+    using acoustics::simd::Min;
+    using acoustics::simd::MoveMask;
+
+    const Float4 t0x = (Float4::Load(node.minX) - ox) * ix;
+    const Float4 t1x = (Float4::Load(node.maxX) - ox) * ix;
+    const Float4 tNearX = Min(t0x, t1x);
+    const Float4 tFarX  = Max(t0x, t1x);
+
+    const Float4 t0y = (Float4::Load(node.minY) - oy) * iy;
+    const Float4 t1y = (Float4::Load(node.maxY) - oy) * iy;
+    const Float4 tNearY = Min(t0y, t1y);
+    const Float4 tFarY  = Max(t0y, t1y);
+
+    const Float4 t0z = (Float4::Load(node.minZ) - oz) * iz;
+    const Float4 t1z = (Float4::Load(node.maxZ) - oz) * iz;
+    const Float4 tNearZ = Min(t0z, t1z);
+    const Float4 tFarZ  = Max(t0z, t1z);
+
+    const Float4 enter = Max(tMinVec, Max(tNearX, Max(tNearY, tNearZ)));
+    const Float4 exit  = Min(tMaxVec, Min(tFarX, Min(tFarY, tFarZ)));
+    enter.Store(outTNear4);
+
+    // Mask out empty slots (childRef == 0xFFFFFFFF) explicitly so large invDirection never produces false hits.
+    const __m128i refs = _mm_load_si128(reinterpret_cast<const __m128i*>(node.childRef));
+    const Float4 isEmpty(_mm_castsi128_ps(_mm_cmpeq_epi32(refs, _mm_set1_epi32(-1))));
+    return MoveMask(AndNot(isEmpty, enter <= exit));
+}
+
+struct BVH4StackItem {
+    uint32_t nodeIdx;
+    float tNear;
+};
+
+inline void SortStackDescending4(BVH4StackItem* items, int count) {
+    if (count == 2) {
+        if (items[0].tNear < items[1].tNear) std::swap(items[0], items[1]);
+    } else if (count >= 3) {
+        if (items[0].tNear < items[1].tNear) std::swap(items[0], items[1]);
+        if (items[1].tNear < items[2].tNear) std::swap(items[1], items[2]);
+        if (items[0].tNear < items[1].tNear) std::swap(items[0], items[1]);
+        if (count == 4) {
+            if (items[2].tNear < items[3].tNear) std::swap(items[2], items[3]);
+            if (items[1].tNear < items[2].tNear) std::swap(items[1], items[2]);
+            if (items[0].tNear < items[1].tNear) std::swap(items[0], items[1]);
+        }
+    }
+}
+
+template <bool AnyHit>
+[[nodiscard]] inline bool TestBVH4LeafRef(
+    uint32_t ref,
+    const std::vector<TrianglePacket4>& packets,
+    const std::vector<BVHLeafSpan>& multiSpans,
+    const acoustics::simd::Float4& ox,
+    const acoustics::simd::Float4& oy,
+    const acoustics::simd::Float4& oz,
+    const acoustics::simd::Float4& dx,
+    const acoustics::simd::Float4& dy,
+    const acoustics::simd::Float4& dz,
+    const acoustics::simd::Float4& tMinVec,
+    float& closestDistance,
+    AcousticHit* closestHit
+) {
+    if ((ref & 0x40000000u) != 0) {
+        return IntersectTrianglePacket4Impl<AnyHit>(
+            packets[ref & 0x3FFFFFFFu], ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, closestHit
+        );
+    }
+    const BVHLeafSpan& span = multiSpans[ref & 0x3FFFFFFFu];
+    const uint32_t pEnd = span.packetOffset + span.packetCount;
+    bool hit = false;
+    for (uint32_t p = span.packetOffset; p < pEnd; ++p) {
+        if (IntersectTrianglePacket4Impl<AnyHit>(
+                packets[p], ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, closestHit)) {
+            if constexpr (AnyHit) {
+                return true;
+            }
+            hit = true;
+        }
+    }
+    return hit;
+}
 #else
 template <bool AnyHit>
 [[nodiscard]] inline bool IntersectTrianglePacketScalarImpl(
@@ -186,6 +284,8 @@ void BVH::Clear() {
     m_nodes.clear();
     m_triangles.clear();
     m_trianglePackets.clear();
+    m_bvh4Nodes.clear();
+    m_multiPacketLeaves.clear();
 }
 
 void BVH::Build(const AcousticSceneGeometry& sceneGeometry) {
@@ -215,11 +315,93 @@ void BVH::Build(std::vector<AcousticTriangle> triangles) {
     RecursiveBuild(prims, 0, static_cast<uint32_t>(triCount), triangles, orderedTriangles, 0);
 
     m_triangles = std::move(orderedTriangles);
+    ConvertBinaryToBVH4();
 
-    spdlog::info("[BVH] Built {} nodes (leaves: {}, packets: {}, max depth: {}) for {} triangles. Bounds: [{:.2f}, {:.2f}, {:.2f}] to [{:.2f}, {:.2f}, {:.2f}]",
-                 m_nodes.size(), GetLeafCount(), m_trianglePackets.size(), GetMaxDepth(), m_triangles.size(),
+    spdlog::info("[BVH] Built {} nodes (bvh4: {}, leaves: {}, packets: {}, max depth: {}) for {} triangles. Bounds: [{:.2f}, {:.2f}, {:.2f}] to [{:.2f}, {:.2f}, {:.2f}]",
+                 m_nodes.size(), m_bvh4Nodes.size(), GetLeafCount(), m_trianglePackets.size(), GetMaxDepth(), m_triangles.size(),
                  m_nodes[0].bounds.min.x, m_nodes[0].bounds.min.y, m_nodes[0].bounds.min.z,
                  m_nodes[0].bounds.max.x, m_nodes[0].bounds.max.y, m_nodes[0].bounds.max.z);
+}
+
+void BVH::ConvertBinaryToBVH4() {
+    m_bvh4Nodes.clear();
+    m_multiPacketLeaves.clear();
+    if (m_nodes.empty()) {
+        return;
+    }
+    m_bvh4Nodes.reserve((m_nodes.size() / 2) + 2);
+    (void)ConvertBinaryNodeToBVH4(0);
+}
+
+uint32_t BVH::ConvertBinaryNodeToBVH4(uint32_t binIdx) {
+    const uint32_t outIdx = static_cast<uint32_t>(m_bvh4Nodes.size());
+    m_bvh4Nodes.emplace_back();
+
+    const BVHNode& rootBin = m_nodes[binIdx];
+    uint32_t children[4]{};
+    int childCount = 0;
+
+    if (rootBin.IsLeaf()) {
+        // Single-leaf scene: store it in slot 0 and leave slots 1..3 empty.
+        children[childCount++] = binIdx;
+    } else {
+        children[childCount++] = binIdx + 1;
+        children[childCount++] = rootBin.secondChildOffset;
+
+        // Collapse up to 4 grandchildren, greedily expanding the largest-area interior child.
+        while (childCount < 4) {
+            int bestSlot = -1;
+            float bestArea = -1.0f;
+            for (int c = 0; c < childCount; ++c) {
+                const BVHNode& ch = m_nodes[children[c]];
+                if (!ch.IsLeaf()) {
+                    const float area = ComputeAABBSurfaceArea(ch.bounds);
+                    if (area > bestArea) {
+                        bestArea = area;
+                        bestSlot = c;
+                    }
+                }
+            }
+            if (bestSlot < 0) {
+                break;
+            }
+            const uint32_t expandBin = children[bestSlot];
+            children[bestSlot] = expandBin + 1;
+            children[childCount++] = m_nodes[expandBin].secondChildOffset;
+        }
+    }
+
+    BVH4Node node{};
+    for (int c = 0; c < childCount; ++c) {
+        const BVHNode& ch = m_nodes[children[c]];
+        node.minX[c] = ch.bounds.min.x;
+        node.maxX[c] = ch.bounds.max.x;
+        node.minY[c] = ch.bounds.min.y;
+        node.maxY[c] = ch.bounds.max.y;
+        node.minZ[c] = ch.bounds.min.z;
+        node.maxZ[c] = ch.bounds.max.z;
+
+        if (ch.IsLeaf()) {
+            const uint32_t packetCount = (static_cast<uint32_t>(ch.primitiveCount) + 3u) >> 2u;
+            if (packetCount == 1) {
+                node.childRef[c] = 0xC0000000u | ch.packetOffset;
+            } else {
+                const uint32_t spanIdx = static_cast<uint32_t>(m_multiPacketLeaves.size());
+                m_multiPacketLeaves.push_back({ch.packetOffset, packetCount});
+                node.childRef[c] = 0x80000000u | spanIdx;
+            }
+        } else {
+            node.childRef[c] = ConvertBinaryNodeToBVH4(children[c]);
+        }
+    }
+    for (int c = childCount; c < 4; ++c) {
+        node.minX[c] = node.minY[c] = node.minZ[c] = 1.0f;
+        node.maxX[c] = node.maxY[c] = node.maxZ[c] = -1.0f;
+        node.childRef[c] = 0xFFFFFFFFu;
+    }
+
+    m_bvh4Nodes[outIdx] = node;
+    return outIdx;
 }
 
 uint32_t BVH::RecursiveBuild(std::vector<BuildPrimitive>& prims,
@@ -399,6 +581,174 @@ uint32_t BVH::RecursiveBuild(std::vector<BuildPrimitive>& prims,
 }
 
 AcousticHit BVH::Intersect(const AcousticRay& ray, float tMin, float tMax) const {
+#if ACOUSTICS_HAS_SSE2
+    AcousticHit closestHit;
+    if (m_bvh4Nodes.empty()) return closestHit;
+
+    using acoustics::simd::Float4;
+    float closestDistance = tMax;
+
+    const Float4 ox = Float4::Set1(ray.origin.x);
+    const Float4 oy = Float4::Set1(ray.origin.y);
+    const Float4 oz = Float4::Set1(ray.origin.z);
+    const Float4 dx = Float4::Set1(ray.direction.x);
+    const Float4 dy = Float4::Set1(ray.direction.y);
+    const Float4 dz = Float4::Set1(ray.direction.z);
+    const Float4 ix = Float4::Set1(ray.invDirection.x);
+    const Float4 iy = Float4::Set1(ray.invDirection.y);
+    const Float4 iz = Float4::Set1(ray.invDirection.z);
+    const Float4 tMinVec = Float4::Set1(tMin);
+
+    BVH4StackItem stack[128];
+    int stackPtr = 0;
+    uint32_t curNodeIdx = 0u;
+
+    for (;;) {
+        const BVH4Node& node = m_bvh4Nodes[curNodeIdx];
+        alignas(16) float tNearArr[4];
+        int hitMask = IntersectAABB4(
+            node, ox, oy, oz, ix, iy, iz, tMinVec, Float4::Set1(closestDistance), tNearArr
+        );
+
+        if (hitMask != 0) {
+            if ((hitMask & (hitMask - 1)) == 0) {
+                const int c = std::countr_zero(static_cast<unsigned>(hitMask));
+                const uint32_t ref = node.childRef[c];
+                if ((ref & 0x80000000u) == 0) {
+                    curNodeIdx = ref;
+                    continue;
+                }
+                (void)TestBVH4LeafRef<false>(
+                    ref, m_trianglePackets, m_multiPacketLeaves,
+                    ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
+                );
+            } else {
+                BVH4StackItem hits[4];
+                int hitCount = 0;
+                do {
+                    const int c = std::countr_zero(static_cast<unsigned>(hitMask));
+                    hitMask &= hitMask - 1;
+                    hits[hitCount++] = {node.childRef[c], tNearArr[c]};
+                } while (hitMask != 0);
+
+                SortStackDescending4(hits, hitCount);
+                for (int i = 0; i < hitCount - 1; ++i) {
+                    if (stackPtr < 128) {
+                        stack[stackPtr++] = hits[i];
+                    }
+                }
+                const uint32_t nearestRef = hits[hitCount - 1].nodeIdx;
+                if ((nearestRef & 0x80000000u) == 0) {
+                    curNodeIdx = nearestRef;
+                    continue;
+                }
+                (void)TestBVH4LeafRef<false>(
+                    nearestRef, m_trianglePackets, m_multiPacketLeaves,
+                    ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
+                );
+            }
+        }
+
+        // Pop next unculled item from stack; process popped leaves inline until an interior node is found.
+        bool foundInterior = false;
+        while (stackPtr > 0) {
+            const BVH4StackItem item = stack[--stackPtr];
+            if (item.tNear > closestDistance) {
+                continue;
+            }
+            if ((item.nodeIdx & 0x80000000u) == 0) {
+                curNodeIdx = item.nodeIdx;
+                foundInterior = true;
+                break;
+            }
+            (void)TestBVH4LeafRef<false>(
+                item.nodeIdx, m_trianglePackets, m_multiPacketLeaves,
+                ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
+            );
+        }
+        if (!foundInterior) {
+            break;
+        }
+    }
+
+    if (closestHit.HasHit()) {
+        closestHit.point = ray.PointAt(closestHit.distance);
+        closestHit.normal = (glm::dot(ray.direction, closestHit.normal) < 0.0f)
+            ? closestHit.normal
+            : -closestHit.normal;
+    }
+
+    return closestHit;
+#else
+    return IntersectBinary(ray, tMin, tMax);
+#endif
+}
+
+bool BVH::IntersectAny(const AcousticRay& ray, float tMin, float tMax) const {
+#if ACOUSTICS_HAS_SSE2
+    if (m_bvh4Nodes.empty()) return false;
+
+    using acoustics::simd::Float4;
+    const Float4 ox = Float4::Set1(ray.origin.x);
+    const Float4 oy = Float4::Set1(ray.origin.y);
+    const Float4 oz = Float4::Set1(ray.origin.z);
+    const Float4 dx = Float4::Set1(ray.direction.x);
+    const Float4 dy = Float4::Set1(ray.direction.y);
+    const Float4 dz = Float4::Set1(ray.direction.z);
+    const Float4 ix = Float4::Set1(ray.invDirection.x);
+    const Float4 iy = Float4::Set1(ray.invDirection.y);
+    const Float4 iz = Float4::Set1(ray.invDirection.z);
+    const Float4 tMinVec = Float4::Set1(tMin);
+    const Float4 tMaxVec = Float4::Set1(tMax);
+
+    uint32_t stack[128];
+    int stackPtr = 0;
+    stack[stackPtr++] = 0u;
+
+    while (stackPtr > 0) {
+        const BVH4Node& node = m_bvh4Nodes[stack[--stackPtr]];
+        alignas(16) float tNearArr[4];
+        int hitMask = IntersectAABB4(
+            node, ox, oy, oz, ix, iy, iz, tMinVec, tMaxVec, tNearArr
+        );
+        if (hitMask == 0) {
+            continue;
+        }
+
+        BVH4StackItem inner[4];
+        int innerCount = 0;
+
+        while (hitMask != 0) {
+            const int c = std::countr_zero(static_cast<unsigned>(hitMask));
+            hitMask &= hitMask - 1;
+
+            const uint32_t ref = node.childRef[c];
+            if ((ref & 0x80000000u) != 0) {
+                if (TestBVH4LeafRef<true>(
+                        ref, m_trianglePackets, m_multiPacketLeaves,
+                        ox, oy, oz, dx, dy, dz, tMinVec, tMax, nullptr)) {
+                    return true;
+                }
+            } else {
+                inner[innerCount++] = {ref, tNearArr[c]};
+            }
+        }
+
+        SortStackDescending4(inner, innerCount);
+        for (int i = 0; i < innerCount; ++i) {
+            if (stackPtr < 128) {
+                stack[stackPtr++] = inner[i].nodeIdx;
+            }
+        }
+    }
+
+    return false;
+#else
+    return IntersectAnyBinary(ray, tMin, tMax);
+#endif
+}
+
+AcousticHit BVH::IntersectBinary(const AcousticRay& ray, float tMin, float tMax) const {
     AcousticHit closestHit;
     if (m_nodes.empty()) return closestHit;
 
@@ -469,7 +819,7 @@ AcousticHit BVH::Intersect(const AcousticRay& ray, float tMin, float tMax) const
     return closestHit;
 }
 
-bool BVH::IntersectAny(const AcousticRay& ray, float tMin, float tMax) const {
+bool BVH::IntersectAnyBinary(const AcousticRay& ray, float tMin, float tMax) const {
     if (m_nodes.empty()) return false;
 
 #if ACOUSTICS_HAS_SSE2

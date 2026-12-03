@@ -1052,13 +1052,18 @@ void TestBvhTrianglePacket4Parity() {
 
             const AcousticHit hit = bvh.Intersect(ray, tMin, tMax);
             const bool anyHit = bvh.IntersectAny(ray, tMin, tMax);
-            if (hit.HasHit() != scalarAny || anyHit != scalarAny) {
+            const AcousticHit binHit = bvh.IntersectBinary(ray, tMin, tMax);
+            const bool binAnyHit = bvh.IntersectAnyBinary(ray, tMin, tMax);
+            if (hit.HasHit() != scalarAny || anyHit != scalarAny ||
+                binHit.HasHit() != scalarAny || binAnyHit != scalarAny) {
                 allMatch = false;
                 break;
             }
             if (scalarAny) {
                 if (std::abs(hit.distance - scalarClosest) > 1e-4f ||
+                    std::abs(binHit.distance - scalarClosest) > 1e-4f ||
                     hit.materialId != scalarMat ||
+                    binHit.materialId != scalarMat ||
                     glm::length(hit.normal - scalarNormal) > 1e-4f ||
                     glm::length(hit.point - ray.PointAt(scalarClosest)) > 1e-4f) {
                     allMatch = false;
@@ -1129,6 +1134,65 @@ void TestBvhTrianglePacket4Parity() {
                         "BVH TrianglePacket4 matches scalar across 500 omni rays in baffled room");
 }
 
+void TestBvh4DeepTreeParity() {
+    Expect(sizeof(BVH4Node) == 128 && alignof(BVH4Node) == 32,
+           "BVH4Node is 128 bytes and 32-byte aligned");
+
+    // Build a multi-level tessellated room + interior grid (800+ triangles) to exercise deep BVH4 collapse.
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    const uint32_t wallMat = materials.GetMaterialId("Concrete");
+    const uint32_t baffleMat = materials.GetMaterialId("WoodPanels");
+
+    AcousticSceneGeometry geom;
+    geom.AddShoeboxRoom({12.0f, 5.0f, 10.0f}, wallMat, wallMat, wallMat, {0.0f, 2.5f, 0.0f});
+    constexpr int kGrid = 18; // 18 * 18 * 2 = 648 interior baffle triangles
+    for (int iy = 0; iy < kGrid; ++iy) {
+        for (int ix = 0; ix < kGrid; ++ix) {
+            const float x0 = -3.0f + 6.0f * static_cast<float>(ix) / static_cast<float>(kGrid);
+            const float x1 = -3.0f + 6.0f * static_cast<float>(ix + 1) / static_cast<float>(kGrid);
+            const float y0 = 0.5f + 3.5f * static_cast<float>(iy) / static_cast<float>(kGrid);
+            const float y1 = 0.5f + 3.5f * static_cast<float>(iy + 1) / static_cast<float>(kGrid);
+            const float z0 = 0.25f * std::sin(x0 + y0);
+            const float z1 = 0.25f * std::sin(x1 + y1);
+            geom.AddQuad({x0, y0, z0}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z0}, baffleMat);
+        }
+    }
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+    Expect(bvh.GetBVH4NodeCount() > 1 && bvh.GetBVH4NodeCount() < bvh.GetNodeCount(),
+           "BVH4 collapses binary BVH into fewer wide nodes");
+
+    bool parityOk = true;
+    const float golden = 1.0f + std::sqrt(5.0f);
+    for (int i = 0; i < 1000; ++i) {
+        const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / 1000.0f;
+        const float sinT = std::sqrt(std::max(0.0f, 1.0f - z * z));
+        const float phi = 3.14159265f * golden * static_cast<float>(i);
+        const glm::vec3 dir{sinT * std::cos(phi), sinT * std::sin(phi), z};
+        const glm::vec3 origin{0.5f * std::cos(phi), 2.2f + 0.3f * z, -2.0f};
+        const AcousticRay ray(origin, dir);
+
+        const AcousticHit h4 = bvh.Intersect(ray, 0.001f, 50.0f);
+        const AcousticHit hb = bvh.IntersectBinary(ray, 0.001f, 50.0f);
+        const bool a4 = bvh.IntersectAny(ray, 0.001f, 3.0f);
+        const bool ab = bvh.IntersectAnyBinary(ray, 0.001f, 3.0f);
+
+        if (h4.HasHit() != hb.HasHit() || a4 != ab) {
+            parityOk = false;
+            break;
+        }
+        if (h4.HasHit() && (std::abs(h4.distance - hb.distance) > 1e-4f ||
+                            h4.triangleIndex != hb.triangleIndex ||
+                            h4.materialId != hb.materialId)) {
+            parityOk = false;
+            break;
+        }
+    }
+    Expect(parityOk, "BVH4 Intersect and IntersectAny match binary BVH across 1000 rays on 660-triangle scene");
+}
+
 } // namespace
 
 int main() {
@@ -1160,6 +1224,7 @@ int main() {
     TestOctaveBandsSimdAndAtDistance();
     TestEchogramMergeAndTraceStats();
     TestBvhTrianglePacket4Parity();
+    TestBvh4DeepTreeParity();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

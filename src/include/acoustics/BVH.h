@@ -20,6 +20,26 @@ struct alignas(16) TrianglePacket4 {
 static_assert(sizeof(TrianglePacket4) == 224, "TrianglePacket4 must remain packed at 224 bytes");
 static_assert(alignof(TrianglePacket4) == 16, "TrianglePacket4 must be 16-byte aligned for SSE2 loads");
 
+/// Wide 4-ary BVH node in SoA layout for 4-wide SSE2 AABB slab testing.
+/// Read-only after BVH::Build; safe to share across worker threads.
+struct alignas(32) BVH4Node {
+    float minX[4]{}, maxX[4]{};
+    float minY[4]{}, maxY[4]{};
+    float minZ[4]{}, maxZ[4]{};
+    /// Bit 31 == 0: interior BVH4Node index.
+    /// Bit 31 == 1, Bit 30 == 1: single-packet leaf (lower 30 bits = index in m_trianglePackets).
+    /// Bit 31 == 1, Bit 30 == 0: multi-packet leaf (lower 30 bits = index in m_multiPacketLeaves).
+    /// 0xFFFFFFFF: empty slot.
+    uint32_t childRef[4]{};
+};
+static_assert(sizeof(BVH4Node) == 128, "BVH4Node must be 128 bytes (2 cache lines)");
+static_assert(alignof(BVH4Node) == 32, "BVH4Node must be 32-byte aligned");
+
+struct BVHLeafSpan {
+    uint32_t packetOffset = 0;
+    uint32_t packetCount = 0;
+};
+
 /// Node in the linear BVH acceleration structure.
 /// Aligned to 32 bytes for CPU cache line efficiency (exactly 2 nodes per 64-byte cache line).
 struct alignas(32) BVHNode {
@@ -64,6 +84,15 @@ public:
                                     float tMin = 0.001f,
                                     float tMax = 1e6f) const;
 
+    /// Binary BVH traversal with TrianglePacket4 leaves (reference / comparison path).
+    [[nodiscard]] AcousticHit IntersectBinary(const AcousticRay& ray,
+                                              float tMin = 0.001f,
+                                              float tMax = 1e6f) const;
+
+    [[nodiscard]] bool IntersectAnyBinary(const AcousticRay& ray,
+                                          float tMin = 0.001f,
+                                          float tMax = 1e6f) const;
+
     /// Returns true if the BVH is built and has valid nodes.
     [[nodiscard]] bool IsValid() const { return !m_nodes.empty() && !m_triangles.empty(); }
 
@@ -79,7 +108,9 @@ public:
     [[nodiscard]] const std::vector<BVHNode>& GetNodes() const { return m_nodes; }
     [[nodiscard]] const std::vector<AcousticTriangle>& GetTriangles() const { return m_triangles; }
     [[nodiscard]] const std::vector<TrianglePacket4>& GetTrianglePackets() const { return m_trianglePackets; }
+    [[nodiscard]] const std::vector<BVH4Node>& GetBVH4Nodes() const { return m_bvh4Nodes; }
     [[nodiscard]] size_t GetPacketCount() const { return m_trianglePackets.size(); }
+    [[nodiscard]] size_t GetBVH4NodeCount() const { return m_bvh4Nodes.size(); }
 
 private:
     struct BuildPrimitive {
@@ -105,7 +136,12 @@ private:
                            std::vector<AcousticTriangle>& orderedTriangles,
                            uint32_t currentDepth);
 
+    void ConvertBinaryToBVH4();
+    uint32_t ConvertBinaryNodeToBVH4(uint32_t binIdx);
+
     std::vector<BVHNode> m_nodes;
     std::vector<AcousticTriangle> m_triangles;
     std::vector<TrianglePacket4> m_trianglePackets;
+    std::vector<BVH4Node> m_bvh4Nodes;
+    std::vector<BVHLeafSpan> m_multiPacketLeaves;
 };
