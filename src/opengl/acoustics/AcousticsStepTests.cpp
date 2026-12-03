@@ -966,6 +966,19 @@ void TestSimdRngAndAvx2RayBatch() {
         return sum;
     };
 
+    const auto echogramsNear = [](const acoustics::Echogram& a, const acoustics::Echogram& b, float tol) {
+        if (a.left.size() != b.left.size() || a.right.size() != b.right.size()) return false;
+        for (size_t i = 0; i < a.left.size(); ++i) {
+            for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                if (std::abs(a.left[i][band] - b.left[i][band]) > tol ||
+                    std::abs(a.right[i][band] - b.right[i][band]) > tol) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
     const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
         return a.emitted == b.emitted
             && a.segments == b.segments
@@ -1048,8 +1061,10 @@ void TestSimdRngAndAvx2RayBatch() {
                 const double eRep = sumEchogram(avxRepeat);
                 Expect(statsEqual(avxFullStats, avxRepeatStats) && eFull == eRep && !dbgFull.empty(),
                        "TraceRayRangeAvx2 is deterministic and captures debug segments for pattern " + std::to_string(sIdx));
-                Expect(statsEqual(avxFullStats, avStA) && Near(eFull, eSplit, 1e-6),
-                       "TraceRayRangeAvx2 4-chunk split + MergeFrom matches full range for pattern " + std::to_string(sIdx));
+                Expect(statsEqual(avxFullStats, avStA) && Near(eFull, eSplit, 1e-6) &&
+                           echogramsNear(avxFull, avxA, 1e-6f),
+                       "TraceRayRangeAvx2 4-chunk split + MergeFrom matches full range (stats + bins) for pattern " +
+                           std::to_string(sIdx));
                 const double sseEnergy = sumEchogram(sseFull);
                 if (src.pattern == acoustics::Source::Pattern::Cone) {
                     std::cout << "  Spot pattern 1: SSE2(seg=" << sseFullStats.segments
@@ -1144,6 +1159,46 @@ void TestSimdRngAndAvx2RayBatch() {
                    && Near(sumEchogram(eDirectAvx), sumEchogram(eDirectSerial), 1e-6),
                "AVX2 skips CheckReceiver8 on bounce 0 when enableDirectSound is true");
     }
+
+    // 4. Phase 6 Parallel Readiness Check at N = 20,000 rays (multiple ear hits across all 4 chunks).
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        acoustics::Settings prCfg;
+        prCfg.raysPerSource = 20'000u;
+        prCfg.maxBounces = 50u;
+        prCfg.maxDuration = 2.0f;
+        prCfg.randomSeed = 42u;
+        prCfg.SetAirConditions({});
+
+        const uint32_t N = prCfg.raysPerSource;
+        const uint32_t c0 = N / 4u;
+        const uint32_t c1 = N / 2u;
+        const uint32_t c2 = (3u * N) / 4u;
+
+        acoustics::Echogram echoFull(prCfg.maxDuration);
+        acoustics::TraceStats statsFull{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, N, omni, listener, bvh, materials, prCfg, echoFull, statsFull);
+
+        acoustics::Echogram e0(prCfg.maxDuration), e1(prCfg.maxDuration), e2(prCfg.maxDuration), e3(prCfg.maxDuration);
+        acoustics::TraceStats s0{}, s1{}, s2{}, s3{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, c0, omni, listener, bvh, materials, prCfg, e0, s0);
+        acoustics::TraceRayRangeAvx2(0u, c0, c1, omni, listener, bvh, materials, prCfg, e1, s1);
+        acoustics::TraceRayRangeAvx2(0u, c1, c2, omni, listener, bvh, materials, prCfg, e2, s2);
+        acoustics::TraceRayRangeAvx2(0u, c2, N, omni, listener, bvh, materials, prCfg, e3, s3);
+
+        e0.MergeFrom(e1);
+        e0.MergeFrom(e2);
+        e0.MergeFrom(e3);
+        s0 += s1;
+        s0 += s2;
+        s0 += s3;
+
+        const double totalFull = sumEchogram(echoFull);
+        const double totalMerged = sumEchogram(e0);
+        const double relDiff = totalFull > 0.0 ? std::abs(totalFull - totalMerged) / totalFull : 0.0;
+        Expect(statsFull.earHits > 20u && statsEqual(statsFull, s0) && relDiff < 1e-5 &&
+                   echogramsNear(echoFull, e0, 1e-6f),
+               "Phase 6 parallel readiness (N=20000, 4-chunk split + MergeFrom matches full TraceRayRangeAvx2)");
+    }
 }
 
 void TestAvx2RayRegeneration() {
@@ -1205,6 +1260,19 @@ void TestAvx2RayRegeneration() {
         }
         return sum;
     };
+    const auto echogramsNear = [](const acoustics::Echogram& a, const acoustics::Echogram& b, float tol) {
+        if (a.left.size() != b.left.size() || a.right.size() != b.right.size()) return false;
+        for (size_t i = 0; i < a.left.size(); ++i) {
+            for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                if (std::abs(a.left[i][band] - b.left[i][band]) > tol ||
+                    std::abs(a.right[i][band] - b.right[i][band]) > tol) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
     const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
         return a.emitted == b.emitted
             && a.segments == b.segments

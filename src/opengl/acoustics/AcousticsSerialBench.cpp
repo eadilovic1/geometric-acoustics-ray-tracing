@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -363,6 +364,10 @@ void PrintRow(const Row& row) {
               << "  stddev " << row.moments.stddev << " ms";
     if (row.raysPerSec > 0.0)
         std::cout << std::setprecision(1) << "  " << row.raysPerSec << " rays/s";
+    if (row.segments > 0 && row.moments.mean > 0.0) {
+        const double segPerSec = static_cast<double>(row.segments) / (row.moments.mean / 1000.0);
+        std::cout << std::setprecision(1) << "  " << segPerSec << " segments/s";
+    }
     std::cout << "\n";
 }
 
@@ -419,7 +424,8 @@ bool RunRayCount(
     uint32_t materialId,
     acoustics::ExecutionBackend backend,
     const char* variantLabel,
-    CsvWriter& csv
+    CsvWriter& csv,
+    std::vector<Row>& collectedRows
 ) {
     const acoustics::Settings settings = MakeSettings(rays, backend);
     const acoustics::Source source = MakeSource();
@@ -444,6 +450,7 @@ bool RunRayCount(
     geometry.checksum = geometryChecksum;
     PrintRow(geometry);
     csv.Write(geometry);
+    collectedRows.push_back(geometry);
 
     AcousticSceneGeometry room;
     BuildRoom(room, materialId);
@@ -461,6 +468,7 @@ bool RunRayCount(
     build.checksum = bvhChecksum;
     PrintRow(build);
     csv.Write(build);
+    collectedRows.push_back(build);
     if (!bvh.IsValid()) {
         std::cerr << "BVH build produced an empty tree\n";
         return false;
@@ -541,6 +549,7 @@ bool RunRayCount(
               << "  russianRoulette " << last.stats.russianRouletteKills
               << "  checksum " << std::setprecision(17) << last.energy << "\n";
     csv.Write(trace);
+    collectedRows.push_back(trace);
 
     if (!options.audio)
         return true;
@@ -566,6 +575,7 @@ bool RunRayCount(
     rir.checksum = impulseChecksum;
     PrintRow(rir);
     csv.Write(rir);
+    collectedRows.push_back(rir);
 
     acoustics::StereoAudio wetAudio;
     const std::vector<double> convolveMs = TimePhase(options.warmup, options.repeats, [&] {
@@ -584,7 +594,63 @@ bool RunRayCount(
     convolve.checksum = wetChecksum;
     PrintRow(convolve);
     csv.Write(convolve);
+    collectedRows.push_back(convolve);
     return true;
+}
+
+void PrintSimdAndAmdahlSummary(const std::vector<Row>& rows) {
+    struct PhaseTotals {
+        double geometryMs = 0.0;
+        double bvhBuildMs = 0.0;
+        double traceMs = 0.0;
+        double rirMs = 0.0;
+        double convolveMs = 0.0;
+        double raysPerSec = 0.0;
+        double segsPerSec = 0.0;
+    };
+
+    std::map<uint32_t, std::map<std::string, PhaseTotals>> byRays;
+    for (const Row& r : rows) {
+        PhaseTotals& pt = byRays[r.rays][r.variant];
+        const std::string p = r.phase;
+        if (p == "geometry") pt.geometryMs = r.moments.mean;
+        else if (p == "bvh_build") pt.bvhBuildMs = r.moments.mean;
+        else if (p == "trace") {
+            pt.traceMs = r.moments.mean;
+            pt.raysPerSec = r.raysPerSec;
+            if (r.moments.mean > 0.0 && r.segments > 0) {
+                pt.segsPerSec = static_cast<double>(r.segments) / (r.moments.mean / 1000.0);
+            }
+        }
+        else if (p == "rir") pt.rirMs = r.moments.mean;
+        else if (p == "convolve") pt.convolveMs = r.moments.mean;
+    }
+
+    std::cout << "\n=== SIMD Speedup & Amdahl Breakdown ===\n";
+    for (const auto& [rays, variants] : byRays) {
+        double serialTraceMs = 0.0;
+        if (const auto it = variants.find("serial"); it != variants.end()) {
+            serialTraceMs = it->second.traceMs;
+        }
+        std::cout << "Rays=" << rays << "\n";
+        for (const auto& [name, pt] : variants) {
+            const double totalMs = pt.geometryMs + pt.bvhBuildMs + pt.traceMs + pt.rirMs + pt.convolveMs;
+            const double speedup = (serialTraceMs > 0.0 && pt.traceMs > 0.0) ? (serialTraceMs / pt.traceMs) : 0.0;
+            const auto pct = [&](double v) { return totalMs > 0.0 ? (100.0 * v / totalMs) : 0.0; };
+            std::cout << std::fixed << std::setprecision(2)
+                      << "  " << name
+                      << "  trace=" << pt.traceMs << " ms"
+                      << "  S_simd=" << speedup << "x"
+                      << std::setprecision(1)
+                      << "  rays/s=" << pt.raysPerSec
+                      << "  segments/s=" << pt.segsPerSec
+                      << std::setprecision(2)
+                      << "  | shares: bvh=" << pct(pt.bvhBuildMs) << "%"
+                      << " trace=" << pct(pt.traceMs) << "%"
+                      << " rir=" << pct(pt.rirMs) << "%"
+                      << " convolve=" << pct(pt.convolveMs) << "%\n";
+        }
+    }
 }
 
 } // namespace
@@ -651,12 +717,14 @@ int main(int argc, char** argv) {
             variants.push_back({acoustics::ExecutionBackend::Serial, "serial"});
         }
 
+        std::vector<Row> collectedRows;
         for (const auto& v : variants) {
             for (uint32_t rays : rayCounts) {
-                if (!RunRayCount(options, rays, materialId, v.backend, v.label, csv))
+                if (!RunRayCount(options, rays, materialId, v.backend, v.label, csv, collectedRows))
                     return 1;
             }
         }
+        PrintSimdAndAmdahlSummary(collectedRows);
         std::cout << "\nConsume sink " << std::setprecision(17) << g_consume << "\n";
         return 0;
     } catch (const std::exception& failure) {
