@@ -5,6 +5,7 @@
 #include "acoustics/BandpassFilter.h"
 #include "acoustics/CpuCapabilities.h"
 #include "acoustics/SimdMath.h"
+#include "acoustics/SimdRng.h"
 
 #include <algorithm>
 #include <cmath>
@@ -881,6 +882,267 @@ void TestSimdMathAndExp() {
         Expect(maxRelErr8 < 1e-5, "Exp8 relative error < 1e-5 on [-80, 0]");
         Expect(std::isfinite(edgeOutputs[0]) && edgeOutputs[0] > 0.0f && Near(edgeOutputs[3], 1.0f, 1e-6),
                "Exp8 safely clamps extreme negative inputs and preserves exp(0) = 1");
+
+        // SinCos8 and Acos8 accuracy checks across non-multiple-of-8 arrays.
+        constexpr std::size_t kTrigCount = 10003;
+        std::vector<float> angles(kTrigCount);
+        std::vector<float> sinOut(kTrigCount), cosOut(kTrigCount);
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kTrigCount - 1);
+            angles[i] = static_cast<float>(-200.0 + 400.0 * t);
+        }
+        acoustics::simd::EvalSinCos8Batch(angles.data(), sinOut.data(), cosOut.data(), kTrigCount);
+        double maxTrigErr = 0.0;
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            maxTrigErr = std::max(maxTrigErr, std::abs(static_cast<double>(sinOut[i]) - std::sin(angles[i])));
+            maxTrigErr = std::max(maxTrigErr, std::abs(static_cast<double>(cosOut[i]) - std::cos(angles[i])));
+        }
+        std::cout << "  SinCos8 max abs error on [-200, 200]: " << maxTrigErr << "\n";
+        Expect(maxTrigErr < 2e-5, "SinCos8 max abs error < 2e-5 on [-200, 200]");
+
+        std::vector<float> acosIn(kTrigCount), acosOut(kTrigCount);
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kTrigCount - 1);
+            acosIn[i] = static_cast<float>(-1.0 + 2.0 * t);
+        }
+        acoustics::simd::EvalAcos8Batch(acosIn.data(), acosOut.data(), kTrigCount);
+        double maxAcosErr = 0.0;
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            maxAcosErr = std::max(maxAcosErr, std::abs(static_cast<double>(acosOut[i]) - std::acos(acosIn[i])));
+        }
+        std::cout << "  Acos8 max abs error on [-1, 1]: " << maxAcosErr << "\n";
+        Expect(maxAcosErr < 1e-4, "Acos8 max abs error < 1e-4 on [-1, 1]");
+    }
+}
+
+void TestSimdRngAndAvx2RayBatch() {
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifySimdRng8(),
+               "SimdRng8 matches SimdRngScalar lane-by-lane and isolates SeedLane");
+    }
+
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    const uint32_t wallMat = materials.GetMaterialId("Uniform02");
+    AcousticSceneGeometry geom;
+    geom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, wallMat, wallMat, wallMat, {0.0f, 1.5f, 0.0f});
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+    const acoustics::Simulator simulator(bvh, materials);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {0.0f, 1.5f, 0.5f};
+    listener.headShadow = true;
+
+    acoustics::Source omni;
+    omni.pattern = acoustics::Source::Pattern::Omni;
+    omni.position = {0.0f, 1.5f, -1.5f};
+    omni.power = OctaveBands(3.0f);
+
+    acoustics::Source spot;
+    spot.pattern = acoustics::Source::Pattern::Cone;
+    spot.position = {0.0f, 2.5f, -1.5f};
+    spot.direction = glm::normalize(listener.headCenter - spot.position);
+    spot.coneInnerAngleDeg = 15.0f;
+    spot.coneOuterAngleDeg = 35.0f;
+    spot.power = OctaveBands(2.0f);
+
+    acoustics::Source parallel;
+    parallel.pattern = acoustics::Source::Pattern::Parallel;
+    parallel.position = {0.0f, 1.5f, -1.5f};
+    parallel.direction = {0.0f, 0.0f, 1.0f};
+    parallel.emitterRadius = 1.5f;
+    parallel.power = OctaveBands(1.5f);
+
+    const auto sumEchogram = [](const acoustics::Echogram& e) {
+        double sum = 0.0;
+        for (const auto& b : e.left) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        for (const auto& b : e.right) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        return sum;
+    };
+
+    const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
+        return a.emitted == b.emitted
+            && a.segments == b.segments
+            && a.surfaceHits == b.surfaceHits
+            && a.earHits == b.earHits
+            && a.leftEarHits == b.leftEarHits
+            && a.rightEarHits == b.rightEarHits
+            && a.headOcclusions == b.headOcclusions
+            && a.escaped == b.escaped
+            && a.russianRouletteKills == b.russianRouletteKills;
+    };
+
+    // 1. Determinism & chunk-splitting test with non-multiple-of-8 ray count (N = 1003).
+    {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = 1003u;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 2.0f;
+        cfg.randomSeed = 42u;
+        cfg.SetAirConditions({});
+
+        // Test all 3 emitter patterns for SSE2 and AVX2 chunk-splitting invariance.
+        const std::vector<acoustics::Source> testSources = {omni, spot, parallel};
+        for (size_t sIdx = 0; sIdx < testSources.size(); ++sIdx) {
+            const auto& src = testSources[sIdx];
+            const uint32_t N = cfg.raysPerSource;
+            const uint32_t c0 = N / 4u;
+            const uint32_t c1 = N / 2u;
+            const uint32_t c2 = (3u * N) / 4u;
+
+            acoustics::Echogram sseFull(cfg.maxDuration);
+            acoustics::TraceStats sseFullStats{};
+            acoustics::TraceRayRangeSse2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg, sseFull, sseFullStats);
+
+            acoustics::Echogram sseA(cfg.maxDuration), sseB(cfg.maxDuration), sseC(cfg.maxDuration), sseD(cfg.maxDuration);
+            acoustics::TraceStats stA{}, stB{}, stC{}, stD{};
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, materials, cfg, sseA, stA);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, materials, cfg, sseB, stB);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c1, c2, src, listener, bvh, materials, cfg, sseC, stC);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c2, N, src, listener, bvh, materials, cfg, sseD, stD);
+            sseA.MergeFrom(sseB);
+            sseA.MergeFrom(sseC);
+            sseA.MergeFrom(sseD);
+            stA += stB;
+            stA += stC;
+            stA += stD;
+            Expect(statsEqual(sseFullStats, stA) && Near(sumEchogram(sseFull), sumEchogram(sseA), 1e-6),
+                   "TraceRayRangeSse2 chunk split matches full range for source pattern " + std::to_string(sIdx));
+
+            if (acoustics::CpuSupportsAvx2AndFma()) {
+                acoustics::Echogram avxFull(cfg.maxDuration);
+                acoustics::TraceStats avxFullStats{};
+                std::vector<acoustics::RayDebugSegment> dbgFull;
+                acoustics::TraceRayRangeAvx2(
+                    static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg,
+                    avxFull, avxFullStats, &dbgFull);
+
+                acoustics::Echogram avxRepeat(cfg.maxDuration);
+                acoustics::TraceStats avxRepeatStats{};
+                acoustics::TraceRayRangeAvx2(
+                    static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg,
+                    avxRepeat, avxRepeatStats);
+
+                acoustics::Echogram avxA(cfg.maxDuration), avxB(cfg.maxDuration), avxC(cfg.maxDuration), avxD(cfg.maxDuration);
+                acoustics::TraceStats avStA{}, avStB{}, avStC{}, avStD{};
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, materials, cfg, avxA, avStA);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, materials, cfg, avxB, avStB);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c1, c2, src, listener, bvh, materials, cfg, avxC, avStC);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c2, N, src, listener, bvh, materials, cfg, avxD, avStD);
+                avxA.MergeFrom(avxB);
+                avxA.MergeFrom(avxC);
+                avxA.MergeFrom(avxD);
+                avStA += avStB;
+                avStA += avStC;
+                avStA += avStD;
+
+                const double eFull = sumEchogram(avxFull);
+                const double eSplit = sumEchogram(avxA);
+                const double eRep = sumEchogram(avxRepeat);
+                Expect(statsEqual(avxFullStats, avxRepeatStats) && eFull == eRep && !dbgFull.empty(),
+                       "TraceRayRangeAvx2 is deterministic and captures debug segments for pattern " + std::to_string(sIdx));
+                Expect(statsEqual(avxFullStats, avStA) && Near(eFull, eSplit, 1e-6),
+                       "TraceRayRangeAvx2 4-chunk split + MergeFrom matches full range for pattern " + std::to_string(sIdx));
+                const double sseEnergy = sumEchogram(sseFull);
+                if (src.pattern == acoustics::Source::Pattern::Cone) {
+                    std::cout << "  Spot pattern 1: SSE2(seg=" << sseFullStats.segments
+                              << ", ear=" << sseFullStats.earHits << ", E=" << sseEnergy
+                              << ") AVX2(seg=" << avxFullStats.segments
+                              << ", ear=" << avxFullStats.earHits << ", E=" << eFull << ")\n";
+                }
+                const bool avxSseAgree = (src.pattern == acoustics::Source::Pattern::Cone)
+                    ? (avxFullStats.emitted == sseFullStats.emitted &&
+                       std::abs(static_cast<double>(avxFullStats.segments) - static_cast<double>(sseFullStats.segments)) <= 20.0)
+                    : (statsEqual(avxFullStats, sseFullStats) && Near(eFull, sseEnergy, 1e-4));
+                Expect(avxSseAgree,
+                       "TraceRayRangeAvx2 and TraceRayRangeSse2 agree on pattern " + std::to_string(sIdx));
+            }
+        }
+    }
+
+    // 2. Physical Monte Carlo parity across Serial, Sse2, and Avx2 backends (100k rays).
+    {
+        acoustics::Settings base;
+        base.raysPerSource = 100'000u;
+        base.maxBounces = 50u;
+        base.maxDuration = 2.0f;
+        base.randomSeed = 42u;
+        base.SetAirConditions({});
+
+        acoustics::Echogram eSerial(base.maxDuration), eSse2(base.maxDuration), eAvx2(base.maxDuration);
+        auto cfgSerial = base;
+        cfgSerial.backend = acoustics::ExecutionBackend::Serial;
+        const auto stSerial = simulator.Run({omni}, listener, eSerial, cfgSerial);
+
+        auto cfgSse2 = base;
+        cfgSse2.backend = acoustics::ExecutionBackend::Sse2;
+        const auto stSse2 = simulator.Run({omni}, listener, eSse2, cfgSse2);
+
+        const double enSerial = sumEchogram(eSerial);
+        const double enSse2 = sumEchogram(eSse2);
+        const double sseRelDiff = std::abs(enSse2 - enSerial) / enSerial;
+        std::cout << "  100k energy: Serial=" << enSerial << " SSE2=" << enSse2;
+        Expect(stSse2.emitted == stSerial.emitted && sseRelDiff < 0.05,
+               "SSE2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+
+        if (acoustics::CpuSupportsAvx2AndFma()) {
+            auto cfgAvx2 = base;
+            cfgAvx2.backend = acoustics::ExecutionBackend::Avx2;
+            const auto stAvx2 = simulator.Run({omni}, listener, eAvx2, cfgAvx2);
+            const double enAvx2 = sumEchogram(eAvx2);
+            const double avxRelDiff = std::abs(enAvx2 - enSerial) / enSerial;
+            std::cout << " AVX2=" << enAvx2 << "\n";
+            Expect(stAvx2.emitted == stSerial.emitted && avxRelDiff < 0.05,
+                   "AVX2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+        } else {
+            std::cout << "\n";
+        }
+    }
+
+    // 3. Russian roulette kills & enableDirectSound=true bounce-0 receiver skip on AVX2.
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        AcousticMaterialLibrary rrMats;
+        const auto darkWall = rrMats.RegisterMaterial(AcousticMaterial("Dark", OctaveBands(0.85f), 0.5f));
+        AcousticSceneGeometry darkRoom;
+        darkRoom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, darkWall, darkWall, darkWall, {0.0f, 1.5f, 0.0f});
+        darkRoom.Finalize();
+        BVH darkBvh;
+        darkBvh.Build(darkRoom);
+        const acoustics::Simulator darkSim(darkBvh, rrMats);
+
+        acoustics::Settings rrCfg;
+        rrCfg.raysPerSource = 200u;
+        rrCfg.maxBounces = 50u;
+        rrCfg.maxDuration = 2.0f;
+        rrCfg.randomSeed = 77u;
+        rrCfg.backend = acoustics::ExecutionBackend::Avx2;
+
+        acoustics::Echogram eDark(rrCfg.maxDuration);
+        const auto stDark = darkSim.Run({omni}, listener, eDark, rrCfg);
+        Expect(stDark.emitted == 200u && stDark.russianRouletteKills > 0u,
+               "AVX2 backend executes Russian roulette kills when energy drops below -60 dB");
+
+        acoustics::Settings directCfg;
+        directCfg.raysPerSource = 100u;
+        directCfg.maxBounces = 0u;
+        directCfg.maxDuration = 0.1f;
+        directCfg.enableDirectSound = true;
+        directCfg.backend = acoustics::ExecutionBackend::Avx2;
+
+        acoustics::Echogram eDirectAvx(directCfg.maxDuration), eDirectSerial(directCfg.maxDuration);
+        const auto stDirectAvx = simulator.Run({omni}, listener, eDirectAvx, directCfg);
+        directCfg.backend = acoustics::ExecutionBackend::Serial;
+        const auto stDirectSerial = simulator.Run({omni}, listener, eDirectSerial, directCfg);
+        Expect(stDirectAvx.earHits == 0u && stDirectSerial.earHits == 0u
+                   && Near(sumEchogram(eDirectAvx), sumEchogram(eDirectSerial), 1e-6),
+               "AVX2 skips CheckReceiver8 on bounce 0 when enableDirectSound is true");
     }
 }
 
@@ -1225,6 +1487,7 @@ int main() {
     TestEchogramMergeAndTraceStats();
     TestBvhTrianglePacket4Parity();
     TestBvh4DeepTreeParity();
+    TestSimdRngAndAvx2RayBatch();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

@@ -16,6 +16,14 @@
 #  define ACOUSTICS_HAS_AVX2 0
 #endif
 
+#if defined(_MSC_VER)
+#  define ACOUSTICS_FORCE_INLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#  define ACOUSTICS_FORCE_INLINE __attribute__((always_inline)) inline
+#else
+#  define ACOUSTICS_FORCE_INLINE inline
+#endif
+
 namespace acoustics::simd {
 
 /// RAII guard that enables Flush-To-Zero (FTZ) and Denormals-Are-Zero (DAZ)
@@ -193,11 +201,12 @@ struct alignas(16) Float4 {
 [[nodiscard]] inline Int4 BitCastToInt(Float4 a) { return Int4(_mm_castps_si128(a.v)); }
 [[nodiscard]] inline Float4 ConvertToFloat(Int4 a) { return Float4(_mm_cvtepi32_ps(a.v)); }
 [[nodiscard]] inline Int4 RoundToInt(Float4 a) { return Int4(_mm_cvtps_epi32(a.v)); }
+[[nodiscard]] inline Int4 TruncateToInt(Float4 a) { return Int4(_mm_cvttps_epi32(a.v)); }
 
 namespace detail {
 
 template <typename FloatVec, typename IntVec>
-[[nodiscard]] inline FloatVec ExpImpl(FloatVec x) {
+[[nodiscard]] ACOUSTICS_FORCE_INLINE FloatVec ExpImpl(FloatVec x) {
     // Clamp to avoid integer exponent underflow/overflow; Max(x, -87) prevents denormals.
     x = FloatVec::Min(FloatVec::Max(x, FloatVec::Set1(-87.0f)), FloatVec::Set1(88.0f));
 
@@ -223,12 +232,87 @@ template <typename FloatVec, typename IntVec>
     return p * pow2n;
 }
 
+template <typename FloatVec, typename IntVec>
+ACOUSTICS_FORCE_INLINE void SinCosImpl(const FloatVec& x, FloatVec& outSin, FloatVec& outCos) {
+    // Cephes / sse_mathfun 3-stage Cody-Waite range reduction by pi/4.
+    const FloatVec signMask = FloatVec::Set1(-0.0f);
+    IntVec signBitSin = BitCastToInt(x & signMask);
+    const FloatVec absX = FloatVec::Abs(x);
+
+    const FloatVec kInvPiOver4 = FloatVec::Set1(1.2732395447351627f);
+    IntVec j = TruncateToInt(absX * kInvPiOver4);
+    j = (j + IntVec::Set1(1)) & IntVec::Set1(~1);
+    const FloatVec y = ConvertToFloat(j);
+
+    // Quadrant sign bits and polynomial swap mask.
+    const IntVec four = IntVec::Set1(4);
+    const IntVec two = IntVec::Set1(2);
+    signBitSin = signBitSin ^ (j & four).template ShiftLeftImm<29>();
+    const IntVec signBitCos = ((j + two) & four).template ShiftLeftImm<29>();
+    const FloatVec polyMask = BitCastToFloat((j & two) == IntVec::Zero());
+
+    // Extended-precision reduction: r = |x| - y * (pi/4).
+    const FloatVec kDP1 = FloatVec::Set1(-0.78515625f);
+    const FloatVec kDP2 = FloatVec::Set1(-2.4187564849853515625e-4f);
+    const FloatVec kDP3 = FloatVec::Set1(-3.77489497744594108e-8f);
+    FloatVec r = FloatVec::Fma(y, kDP1, absX);
+    r = FloatVec::Fma(y, kDP2, r);
+    r = FloatVec::Fma(y, kDP3, r);
+
+    const FloatVec z = r * r;
+
+    // Cosine minimax polynomial on [-pi/4, pi/4].
+    FloatVec pCos = FloatVec::Set1(2.443315711809948e-5f);
+    pCos = FloatVec::Fma(pCos, z, FloatVec::Set1(-1.388731625493765e-3f));
+    pCos = FloatVec::Fma(pCos, z, FloatVec::Set1(4.166664568298827e-2f));
+    pCos = pCos * z * z;
+    pCos = FloatVec::Fma(FloatVec::Set1(-0.5f), z, pCos) + FloatVec::Set1(1.0f);
+
+    // Sine minimax polynomial on [-pi/4, pi/4].
+    FloatVec pSin = FloatVec::Set1(-1.9515295891e-4f);
+    pSin = FloatVec::Fma(pSin, z, FloatVec::Set1(8.3321608736e-3f));
+    pSin = FloatVec::Fma(pSin, z, FloatVec::Set1(-1.6666654611e-1f));
+    pSin = FloatVec::Fma(pSin * z, r, r);
+
+    const FloatVec sinAbs = FloatVec::Blend(polyMask, pSin, pCos);
+    const FloatVec cosAbs = FloatVec::Blend(polyMask, pCos, pSin);
+
+    outSin = sinAbs ^ BitCastToFloat(signBitSin);
+    outCos = cosAbs ^ BitCastToFloat(signBitCos);
+}
+
+template <typename FloatVec>
+[[nodiscard]] ACOUSTICS_FORCE_INLINE FloatVec AcosImpl(const FloatVec& x) {
+    const FloatVec one = FloatVec::Set1(1.0f);
+    const FloatVec clamped = FloatVec::Min(FloatVec::Max(x, FloatVec::Set1(-1.0f)), one);
+    const FloatVec a = FloatVec::Abs(clamped);
+
+    FloatVec p = FloatVec::Set1(-0.0187293f);
+    p = FloatVec::Fma(p, a, FloatVec::Set1(0.0742610f));
+    p = FloatVec::Fma(p, a, FloatVec::Set1(-0.2121144f));
+    p = FloatVec::Fma(p, a, FloatVec::Set1(1.5707288f));
+    p = p * FloatVec::Sqrt(FloatVec::Max(FloatVec::Zero(), one - a));
+
+    const FloatVec kPi = FloatVec::Set1(3.14159265358979323846f);
+    return FloatVec::Blend(clamped < FloatVec::Zero(), kPi - p, p);
+}
+
 } // namespace detail
 
 /// Fast 4-wide exponential e^x using Cody-Waite range reduction, a degree-5 Remez
 /// polynomial for 2^f on [-0.5, 0.5], and IEEE-754 exponent bit-shift for 2^n.
-[[nodiscard]] inline Float4 Exp4(Float4 x) {
+[[nodiscard]] ACOUSTICS_FORCE_INLINE Float4 Exp4(const Float4& x) {
     return detail::ExpImpl<Float4, Int4>(x);
+}
+
+/// Fast 4-wide simultaneous sine and cosine on [-1000, 1000].
+ACOUSTICS_FORCE_INLINE void SinCos4(const Float4& x, Float4& outSin, Float4& outCos) {
+    detail::SinCosImpl<Float4, Int4>(x, outSin, outCos);
+}
+
+/// Fast 4-wide arccosine on [-1, 1].
+[[nodiscard]] ACOUSTICS_FORCE_INLINE Float4 Acos4(const Float4& x) {
+    return detail::AcosImpl<Float4>(x);
 }
 
 #if ACOUSTICS_HAS_AVX2
@@ -375,11 +459,22 @@ struct alignas(32) Float8 {
 [[nodiscard]] inline Int8 BitCastToInt(Float8 a) { return Int8(_mm256_castps_si256(a.v)); }
 [[nodiscard]] inline Float8 ConvertToFloat(Int8 a) { return Float8(_mm256_cvtepi32_ps(a.v)); }
 [[nodiscard]] inline Int8 RoundToInt(Float8 a) { return Int8(_mm256_cvtps_epi32(a.v)); }
+[[nodiscard]] inline Int8 TruncateToInt(Float8 a) { return Int8(_mm256_cvttps_epi32(a.v)); }
 
 /// Fast 8-wide exponential e^x using Cody-Waite range reduction, a degree-5 Remez
 /// polynomial for 2^f on [-0.5, 0.5], and IEEE-754 exponent bit-shift for 2^n.
-[[nodiscard]] inline Float8 Exp8(Float8 x) {
+[[nodiscard]] ACOUSTICS_FORCE_INLINE Float8 Exp8(const Float8& x) {
     return detail::ExpImpl<Float8, Int8>(x);
+}
+
+/// Fast 8-wide simultaneous sine and cosine on [-1000, 1000].
+ACOUSTICS_FORCE_INLINE void SinCos8(const Float8& x, Float8& outSin, Float8& outCos) {
+    detail::SinCosImpl<Float8, Int8>(x, outSin, outCos);
+}
+
+/// Fast 8-wide arccosine on [-1, 1].
+[[nodiscard]] ACOUSTICS_FORCE_INLINE Float8 Acos8(const Float8& x) {
+    return detail::AcosImpl<Float8>(x);
 }
 
 #endif // ACOUSTICS_HAS_AVX2
@@ -388,6 +483,14 @@ struct alignas(32) Float8 {
 /// Evaluates Exp8 across `count` elements inside the AVX2-compiled translation unit.
 /// Caller must verify CpuSupportsAvx2AndFma() before invoking.
 void EvalExp8Batch(const float* input, float* output, size_t count);
+
+/// Evaluates SinCos8 across `count` elements inside the AVX2-compiled translation unit.
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+void EvalSinCos8Batch(const float* input, float* outSin, float* outCos, size_t count);
+
+/// Evaluates Acos8 across `count` elements inside the AVX2-compiled translation unit.
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+void EvalAcos8Batch(const float* input, float* output, size_t count);
 
 /// Verifies Float8 arithmetic, masking, blend, and FMA operations inside the AVX2 unit.
 /// Caller must verify CpuSupportsAvx2AndFma() before invoking.

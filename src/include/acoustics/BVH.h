@@ -78,6 +78,16 @@ public:
                                         float tMin = 0.001f,
                                         float tMax = 1e6f) const;
 
+    /// Fast BVH4 closest-hit query taking precomputed invDirection (thread-safe, read-only).
+    [[nodiscard]] bool IntersectBVH4(const glm::vec3& origin,
+                                     const glm::vec3& direction,
+                                     const glm::vec3& invDirection,
+                                     float tMin,
+                                     float tMax,
+                                     float& outDistance,
+                                     glm::vec3& outNormal,
+                                     uint32_t& outMaterialId) const;
+
     /// Tests if any triangle intersects the ray between tMin and tMax (shadow / occlusion test).
     /// Returns true immediately upon first confirmed hit without finding closest distance.
     [[nodiscard]] bool IntersectAny(const AcousticRay& ray,
@@ -109,6 +119,7 @@ public:
     [[nodiscard]] const std::vector<AcousticTriangle>& GetTriangles() const { return m_triangles; }
     [[nodiscard]] const std::vector<TrianglePacket4>& GetTrianglePackets() const { return m_trianglePackets; }
     [[nodiscard]] const std::vector<BVH4Node>& GetBVH4Nodes() const { return m_bvh4Nodes; }
+    [[nodiscard]] const std::vector<BVHLeafSpan>& GetMultiPacketLeaves() const { return m_multiPacketLeaves; }
     [[nodiscard]] size_t GetPacketCount() const { return m_trianglePackets.size(); }
     [[nodiscard]] size_t GetBVH4NodeCount() const { return m_bvh4Nodes.size(); }
 

@@ -50,6 +50,7 @@ struct Options {
     bool profile = false;
     bool audio = true;
     bool repeatsExplicit = false;
+    std::string variant = "serial";
     std::optional<std::filesystem::path> csv;
 };
 
@@ -88,7 +89,8 @@ void PrintUsage() {
         << "                 When --repeats is omitted and one pass is shorter than\n"
         << "                 " << kProfileTargetSec << " s, trace repeats increase up to\n"
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
-        << "  --no-audio     skip RIR synthesis and convolution\n";
+        << "  --no-audio     skip RIR synthesis and convolution\n"
+        << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n";
 }
 
 bool ParseUint(const std::string& text, uint32_t& out) {
@@ -184,6 +186,21 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
             options.csv = std::filesystem::path(value);
             continue;
         }
+        if (arg == "--variant") {
+            const char* value = requireValue("--variant");
+            if (!value)
+                return false;
+            std::string v = value;
+            std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            if (v != "serial" && v != "sse2" && v != "avx2" && v != "auto" && v != "all") {
+                error = "--variant expects serial, sse2, avx2, auto, or all";
+                return false;
+            }
+            options.variant = std::move(v);
+            continue;
+        }
         error = "Unknown argument: " + arg;
         return false;
     }
@@ -231,12 +248,13 @@ int TraceRepeats(const Options& options, double warmupMs) {
     return std::clamp(std::max(needed, options.repeats), 1, kProfileRepeatCap);
 }
 
-acoustics::Settings MakeSettings(uint32_t rays) {
+acoustics::Settings MakeSettings(uint32_t rays, acoustics::ExecutionBackend backend) {
     acoustics::Settings settings;
     settings.raysPerSource = rays;
     settings.maxBounces = kMaxBounces;
     settings.maxDuration = kDurationSec;
     settings.randomSeed = kSeed;
+    settings.backend = backend;
     settings.SetAirConditions({});
     return settings;
 }
@@ -323,6 +341,7 @@ acoustics::MonoAudio MakeDrySignal() {
 }
 
 struct Row {
+    const char* variant = "serial";
     uint32_t rays = 0;
     const char* phase = "";
     int repeats = 0;
@@ -367,7 +386,7 @@ public:
         if (!stream_)
             return;
         stream_ << std::fixed
-                << "serial,1," << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
+                << row.variant << ",1," << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
                 << std::setprecision(6) << row.moments.mean << ','
                 << row.moments.median << ','
                 << row.moments.minimum << ','
@@ -394,13 +413,21 @@ std::vector<double> TimePhase(int warmup, int repeats, const auto& call) {
     return samples;
 }
 
-bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, CsvWriter& csv) {
-    const acoustics::Settings settings = MakeSettings(rays);
+bool RunRayCount(
+    const Options& options,
+    uint32_t rays,
+    uint32_t materialId,
+    acoustics::ExecutionBackend backend,
+    const char* variantLabel,
+    CsvWriter& csv
+) {
+    const acoustics::Settings settings = MakeSettings(rays, backend);
     const acoustics::Source source = MakeSource();
     const acoustics::Receiver listener = MakeListener();
     const std::vector<acoustics::Source> sources{source};
 
-    std::cout << "\nRays " << rays << "  seed " << kSeed
+    std::cout << std::fixed << std::setprecision(3)
+              << "\n[" << variantLabel << "] Rays " << rays << "  seed " << kSeed
               << "  speed " << settings.speedOfSound << " m/s\n";
 
     AcousticSceneGeometry scratch;
@@ -409,6 +436,7 @@ bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, Csv
     });
     const double geometryChecksum = GeometrySignature(scratch);
     Row geometry;
+    geometry.variant = variantLabel;
     geometry.rays = rays;
     geometry.phase = "geometry";
     geometry.repeats = options.repeats;
@@ -425,6 +453,7 @@ bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, Csv
     });
     const double bvhChecksum = BvhSignature(bvh);
     Row build;
+    build.variant = variantLabel;
     build.rays = rays;
     build.phase = "bvh_build";
     build.repeats = options.repeats;
@@ -490,6 +519,7 @@ bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, Csv
     std::cout << "TRACE_END\n";
 
     Row trace;
+    trace.variant = variantLabel;
     trace.rays = rays;
     trace.phase = "trace";
     trace.repeats = traceRepeats;
@@ -528,6 +558,7 @@ bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, Csv
     });
     const double impulseChecksum = AudioEnergy(impulse);
     Row rir;
+    rir.variant = variantLabel;
     rir.rays = rays;
     rir.phase = "rir";
     rir.repeats = options.repeats;
@@ -545,6 +576,7 @@ bool RunRayCount(const Options& options, uint32_t rays, uint32_t materialId, Csv
     });
     const double wetChecksum = AudioEnergy(wetAudio);
     Row convolve;
+    convolve.variant = variantLabel;
     convolve.rays = rays;
     convolve.phase = "convolve";
     convolve.repeats = options.repeats;
@@ -593,9 +625,37 @@ int main(int argc, char** argv) {
             ? std::vector<uint32_t>(kSuiteRays.begin(), kSuiteRays.end())
             : std::vector<uint32_t>{options.rays};
 
-        for (uint32_t rays : rayCounts) {
-            if (!RunRayCount(options, rays, materialId, csv))
-                return 1;
+        struct VariantSpec {
+            acoustics::ExecutionBackend backend;
+            const char* label;
+        };
+        std::vector<VariantSpec> variants;
+        if (options.variant == "all") {
+            variants.push_back({acoustics::ExecutionBackend::Serial, "serial"});
+            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2"});
+            if (acoustics::CpuSupportsAvx2AndFma()) {
+                variants.push_back({acoustics::ExecutionBackend::Avx2, "avx2"});
+            }
+        } else if (options.variant == "sse2") {
+            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2"});
+        } else if (options.variant == "avx2") {
+            const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
+            variants.push_back({resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "avx2" : "sse2"});
+        } else if (options.variant == "auto") {
+            const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto);
+            const char* label = resolved == acoustics::ExecutionBackend::Avx2
+                ? "avx2"
+                : (resolved == acoustics::ExecutionBackend::Sse2 ? "sse2" : "serial");
+            variants.push_back({resolved, label});
+        } else {
+            variants.push_back({acoustics::ExecutionBackend::Serial, "serial"});
+        }
+
+        for (const auto& v : variants) {
+            for (uint32_t rays : rayCounts) {
+                if (!RunRayCount(options, rays, materialId, v.backend, v.label, csv))
+                    return 1;
+            }
         }
         std::cout << "\nConsume sink " << std::setprecision(17) << g_consume << "\n";
         return 0;

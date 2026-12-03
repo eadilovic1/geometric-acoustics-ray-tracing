@@ -283,4 +283,74 @@ private:
     const AcousticMaterialLibrary& materials_;
 };
 
+/// Stateless, thread-safe SSE2 worker tracing rays [beginRay, endRay) for one source.
+/// Caller must clear outEchogram before tracing; results accumulate into outEchogram and outStats.
+void TraceRayRangeSse2(
+    uint32_t sourceIndex,
+    uint32_t beginRay,
+    uint32_t endRay,
+    const Source& source,
+    const Receiver& receiver,
+    const BVH& bvh,
+    const AcousticMaterialLibrary& materials,
+    const Settings& settings,
+    Echogram& outEchogram,
+    TraceStats& outStats,
+    std::vector<RayDebugSegment>* outDebugSegments = nullptr
+);
+
+/// Stateless, thread-safe AVX2 8-ray-batch worker tracing rays [beginRay, endRay) for one source.
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+void TraceRayRangeAvx2(
+    uint32_t sourceIndex,
+    uint32_t beginRay,
+    uint32_t endRay,
+    const Source& source,
+    const Receiver& receiver,
+    const BVH& bvh,
+    const AcousticMaterialLibrary& materials,
+    const Settings& settings,
+    Echogram& outEchogram,
+    TraceStats& outStats,
+    std::vector<RayDebugSegment>* outDebugSegments = nullptr
+);
+
+namespace detail {
+
+struct ReceiverCache {
+    glm::vec3 leftEar{0.0f};
+    glm::vec3 rightEar{0.0f};
+    glm::vec3 headCenter{0.0f};
+    float earRadius = 0.025f;
+    float earRadiusSq = 0.000625f;
+    float headRadius = 0.0625f;
+    float headRadiusSq = 0.00390625f;
+    float Vd = 0.0f;
+    float invSpeedVd = 0.0f;
+    float invSpeedOfSound = 0.0f;
+    bool headShadow = true;
+    OctaveBands headTransmittance = OctaveBands::One();
+};
+
+[[nodiscard]] ReceiverCache BuildReceiverCache(const Receiver& receiver, const Settings& settings);
+
+[[nodiscard]] inline bool ShouldCaptureDebugRay(
+    uint32_t globalRayIndex,
+    uint32_t raysPerSource,
+    uint32_t maxPaths = 200u
+) noexcept {
+    if (raysPerSource == 0 || maxPaths == 0) {
+        return false;
+    }
+    const uint64_t target = std::min<uint64_t>(raysPerSource, maxPaths);
+    if (globalRayIndex == 0) {
+        return true;
+    }
+    const uint64_t cur = (static_cast<uint64_t>(globalRayIndex) * target) / raysPerSource;
+    const uint64_t prev = (static_cast<uint64_t>(globalRayIndex - 1u) * target) / raysPerSource;
+    return cur != prev;
+}
+
+} // namespace detail
+
 } // namespace acoustics
