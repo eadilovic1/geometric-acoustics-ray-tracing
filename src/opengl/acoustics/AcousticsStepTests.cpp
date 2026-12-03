@@ -1146,6 +1146,142 @@ void TestSimdRngAndAvx2RayBatch() {
     }
 }
 
+void TestAvx2RayRegeneration() {
+    if (!acoustics::CpuSupportsAvx2AndFma()) {
+        return;
+    }
+
+    // Build a semi-open room with mixed low/high absorption so rays terminate at staggered
+    // bounce depths via escapes, Russian roulette, maxDuration, and maxBounces = 50.
+    AcousticMaterialLibrary mats;
+    const uint32_t lowMat = mats.RegisterMaterial(AcousticMaterial("LowAbs", OctaveBands(0.05f), 0.35f));
+    const uint32_t highMat = mats.RegisterMaterial(AcousticMaterial("HighAbs", OctaveBands(0.85f), 0.7f));
+
+    AcousticSceneGeometry geom;
+    // Floor, ceiling, left, right, back walls; front (+z = +4) left partially open to force early escapes.
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, 4.0f}, {-5.0f, 0.0f, 4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 3.0f, 4.0f}, {5.0f, 3.0f, 4.0f}, {5.0f, 3.0f, -4.0f}, {-5.0f, 3.0f, -4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {-5.0f, 0.0f, 4.0f}, {-5.0f, 3.0f, 4.0f}, {-5.0f, 3.0f, -4.0f}, lowMat);
+    geom.AddQuad({5.0f, 0.0f, 4.0f}, {5.0f, 0.0f, -4.0f}, {5.0f, 3.0f, -4.0f}, {5.0f, 3.0f, 4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {-5.0f, 3.0f, -4.0f}, {5.0f, 3.0f, -4.0f}, {5.0f, 0.0f, -4.0f}, lowMat);
+    // Absorptive partial baffle at z = +4 leaves an open doorway on the right half.
+    geom.AddQuad({-5.0f, 0.0f, 4.0f}, {0.0f, 0.0f, 4.0f}, {0.0f, 3.0f, 4.0f}, {-5.0f, 3.0f, 4.0f}, highMat);
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {0.0f, 1.5f, 0.5f};
+    listener.headShadow = true;
+
+    acoustics::Source omni;
+    omni.pattern = acoustics::Source::Pattern::Omni;
+    omni.position = {-1.0f, 1.5f, -1.5f};
+    omni.power = OctaveBands(2.5f);
+
+    acoustics::Source spot;
+    spot.pattern = acoustics::Source::Pattern::Cone;
+    spot.position = {-1.0f, 2.4f, -1.5f};
+    spot.direction = glm::normalize(listener.headCenter - spot.position);
+    spot.coneInnerAngleDeg = 18.0f;
+    spot.coneOuterAngleDeg = 45.0f;
+    spot.power = OctaveBands(2.0f);
+
+    acoustics::Source parallel;
+    parallel.pattern = acoustics::Source::Pattern::Parallel;
+    parallel.position = {-1.0f, 1.5f, -1.5f};
+    parallel.direction = glm::normalize(glm::vec3(0.4f, -0.1f, 0.9f));
+    parallel.emitterRadius = 1.2f;
+    parallel.power = OctaveBands(1.5f);
+
+    const auto sumEchogram = [](const acoustics::Echogram& e) {
+        double sum = 0.0;
+        for (const auto& b : e.left) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        for (const auto& b : e.right) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        return sum;
+    };
+    const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
+        return a.emitted == b.emitted
+            && a.segments == b.segments
+            && a.surfaceHits == b.surfaceHits
+            && a.earHits == b.earHits
+            && a.leftEarHits == b.leftEarHits
+            && a.rightEarHits == b.rightEarHits
+            && a.headOcclusions == b.headOcclusions
+            && a.escaped == b.escaped
+            && a.russianRouletteKills == b.russianRouletteKills;
+    };
+
+    // Exercise sub-batch (<8), single-refill (9), and heavy staggered regeneration (503).
+    for (uint32_t N : {1u, 7u, 9u, 503u}) {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = N;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 0.4f;
+        cfg.randomSeed = 1337u;
+        cfg.SetAirConditions({});
+
+        const std::vector<acoustics::Source> sources = {omni, spot, parallel};
+        for (size_t sIdx = 0; sIdx < sources.size(); ++sIdx) {
+            const auto& src = sources[sIdx];
+            acoustics::Echogram sseFull(cfg.maxDuration), avxFull(cfg.maxDuration);
+            acoustics::TraceStats sseSt{}, avxSt{};
+            std::vector<acoustics::RayDebugSegment> dbg;
+
+            acoustics::TraceRayRangeSse2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, mats, cfg, sseFull, sseSt);
+            acoustics::TraceRayRangeAvx2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, mats, cfg, avxFull, avxSt, &dbg);
+
+            const double eSse = sumEchogram(sseFull);
+            const double eAvx = sumEchogram(avxFull);
+            const bool parity = (src.pattern == acoustics::Source::Pattern::Cone)
+                ? (avxSt.emitted == sseSt.emitted &&
+                   std::abs(static_cast<double>(avxSt.segments) - static_cast<double>(sseSt.segments)) <= 20.0)
+                : (statsEqual(avxSt, sseSt) && Near(eAvx, eSse, 1e-4));
+            Expect(parity && avxSt.emitted == N && !dbg.empty(),
+                   "Ray regeneration matches SSE2 for N=" + std::to_string(N) + " pattern " + std::to_string(sIdx));
+
+            if (N >= 9u) {
+                const uint32_t c0 = N / 3u;
+                const uint32_t c1 = (2u * N) / 3u;
+                acoustics::Echogram p0(cfg.maxDuration), p1(cfg.maxDuration), p2(cfg.maxDuration);
+                acoustics::TraceStats st0{}, st1{}, st2{};
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, mats, cfg, p0, st0);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, mats, cfg, p1, st1);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c1, N, src, listener, bvh, mats, cfg, p2, st2);
+                p0.MergeFrom(p1);
+                p0.MergeFrom(p2);
+                st0 += st1;
+                st0 += st2;
+                Expect(statsEqual(avxSt, st0) && Near(eAvx, sumEchogram(p0), 1e-6),
+                       "Ray regeneration is chunk-split invariant for N=" + std::to_string(N) +
+                           " pattern " + std::to_string(sIdx));
+            }
+        }
+    }
+
+    // Confirm staggered kills (both escapes and RR) actually occurred in the 503-ray omni run.
+    {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = 503u;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 2.0f;
+        cfg.randomSeed = 1337u;
+        cfg.SetAirConditions({});
+        acoustics::Echogram e(cfg.maxDuration);
+        acoustics::TraceStats st{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, 503u, omni, listener, bvh, mats, cfg, e, st);
+        Expect(st.emitted == 503u && st.escaped > 0u && st.russianRouletteKills > 0u,
+               "Ray regeneration stress scene exercises staggered escapes and Russian roulette kills");
+    }
+}
+
 void TestOctaveBandsSimdAndAtDistance() {
     Expect(sizeof(OctaveBands) == 32 && alignof(OctaveBands) == 32,
            "OctaveBands is 32 bytes and 32-byte aligned");
@@ -1488,6 +1624,7 @@ int main() {
     TestBvhTrianglePacket4Parity();
     TestBvh4DeepTreeParity();
     TestSimdRngAndAvx2RayBatch();
+    TestAvx2RayRegeneration();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

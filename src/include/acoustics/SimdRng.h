@@ -3,6 +3,7 @@
 #include "acoustics/SimdMath.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 
 namespace acoustics::simd {
@@ -77,6 +78,46 @@ public:
             seeds[lane] = SeedRayRng(baseSeed, sourceIndex, firstRayIndex + lane);
         }
         state_ = _mm256_load_si256(reinterpret_cast<const __m256i*>(seeds));
+    }
+
+    /// Initializes lanes 0..7 deterministically from 8 explicit ray indices.
+    void SeedIndices(uint32_t baseSeed, uint32_t sourceIndex, const uint32_t* rayIndices) noexcept {
+        alignas(32) uint32_t seeds[8];
+        for (uint32_t lane = 0; lane < 8; ++lane) {
+            seeds[lane] = SeedRayRng(baseSeed, sourceIndex, rayIndices[lane]);
+        }
+        state_ = _mm256_load_si256(reinterpret_cast<const __m256i*>(seeds));
+    }
+
+    /// Initializes only the lanes selected by laneMask (non-selected lanes get safe fallback state).
+    void SeedSelected(
+        uint32_t baseSeed,
+        uint32_t sourceIndex,
+        const uint32_t* rayIndices,
+        uint32_t laneMask
+    ) noexcept {
+        alignas(32) uint32_t seeds[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(seeds), _mm256_set1_epi32(0x6D2B79F5));
+        uint32_t m = laneMask & 0xFFu;
+        while (m != 0u) {
+            const int lane = std::countr_zero(m);
+            m &= m - 1u;
+            seeds[lane] = SeedRayRng(baseSeed, sourceIndex, rayIndices[lane]);
+        }
+        state_ = _mm256_load_si256(reinterpret_cast<const __m256i*>(seeds));
+    }
+
+    /// Replaces lane states where laneMaskVec has MSB set with states from other.
+    void BlendFrom(const SimdRng8& other, __m256i laneMaskVec) noexcept {
+        state_ = _mm256_blendv_epi8(state_, other.state_, laneMaskVec);
+    }
+
+    void StoreStates(uint32_t* outAligned32) const noexcept {
+        _mm256_store_si256(reinterpret_cast<__m256i*>(outAligned32), state_);
+    }
+
+    void LoadStates(const uint32_t* inAligned32) noexcept {
+        state_ = _mm256_load_si256(reinterpret_cast<const __m256i*>(inAligned32));
     }
 
     /// Re-seeds a single lane (0..7) for partial batches or ray regeneration.
