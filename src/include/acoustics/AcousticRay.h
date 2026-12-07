@@ -94,13 +94,29 @@ struct AcousticHit {
                                         float tMaxLimit,
                                         float& outTNear)
 {
-    const glm::vec3 t0 = (box.min - ray.origin) * ray.invDirection;
-    const glm::vec3 t1 = (box.max - ray.origin) * ray.invDirection;
-    const glm::vec3 tNear = glm::min(t0, t1);
-    const glm::vec3 tFar  = glm::max(t0, t1);
+    // Same per-axis order as (box - origin) * invDirection, then glm::min / glm::max.
+    // The reductions keep std::min / std::max association: min(a, b) is (b < a) ? b : a.
+    const float t0x = (box.min.x - ray.origin.x) * ray.invDirection.x;
+    const float t1x = (box.max.x - ray.origin.x) * ray.invDirection.x;
+    const float t0y = (box.min.y - ray.origin.y) * ray.invDirection.y;
+    const float t1y = (box.max.y - ray.origin.y) * ray.invDirection.y;
+    const float t0z = (box.min.z - ray.origin.z) * ray.invDirection.z;
+    const float t1z = (box.max.z - ray.origin.z) * ray.invDirection.z;
 
-    const float enter = std::max(tMinLimit, std::max(tNear.x, std::max(tNear.y, tNear.z)));
-    const float exit  = std::min(tMaxLimit, std::min(tFar.x, std::min(tFar.y, tFar.z)));
+    const float tNearX = t1x < t0x ? t1x : t0x;
+    const float tFarX  = t0x < t1x ? t1x : t0x;
+    const float tNearY = t1y < t0y ? t1y : t0y;
+    const float tFarY  = t0y < t1y ? t1y : t0y;
+    const float tNearZ = t1z < t0z ? t1z : t0z;
+    const float tFarZ  = t0z < t1z ? t1z : t0z;
+
+    const float nearYZ = tNearY < tNearZ ? tNearZ : tNearY;
+    const float nearXYZ = tNearX < nearYZ ? nearYZ : tNearX;
+    const float enter = tMinLimit < nearXYZ ? nearXYZ : tMinLimit;
+
+    const float farYZ = tFarZ < tFarY ? tFarZ : tFarY;
+    const float farXYZ = farYZ < tFarX ? farYZ : tFarX;
+    const float exit = farXYZ < tMaxLimit ? farXYZ : tMaxLimit;
 
     outTNear = enter;
     return enter <= exit;

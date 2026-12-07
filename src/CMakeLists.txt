@@ -148,3 +148,33 @@ add_executable(AcousticsSerialBench
     opengl/acoustics/AcousticsSerialBench.cpp
 )
 target_link_libraries(AcousticsSerialBench PRIVATE ${PROJECT_NAME})
+
+# O1: optional MSVC inlining for the acoustic implementation.
+# OFF keeps the RelWithDebInfo default (/Ob1). ON passes /Ob2 for these
+# translation units in RelWithDebInfo only. /O2, /Zi, /fp:precise and the
+# architecture settings stay on the existing configuration.
+option(ACOUSTICS_MSVC_OB2
+    "Use MSVC /Ob2 instead of /Ob1 for the acoustic implementation in RelWithDebInfo"
+    OFF)
+
+if(ACOUSTICS_MSVC_OB2)
+    if(MSVC)
+        set(_acoustics_ob2_sources
+            opengl/acoustics/AcousticMaterial.cpp
+            opengl/acoustics/AcousticGeometry.cpp
+            opengl/acoustics/BVH.cpp
+            opengl/acoustics/AcousticSimulation.cpp
+            opengl/acoustics/RoomMetrics.cpp
+            opengl/acoustics/BandpassFilter.cpp
+            opengl/acoustics/ImpulseResponse.cpp
+            opengl/acoustics/AudioConvolution.cpp
+            opengl/acoustics/WavIo.cpp
+        )
+        set_source_files_properties(${_acoustics_ob2_sources} PROPERTIES
+            COMPILE_OPTIONS "$<$<CONFIG:RelWithDebInfo>:/Ob2>"
+        )
+        message(STATUS "O1: acoustic implementation uses /Ob2 in MSVC RelWithDebInfo")
+    else()
+        message(WARNING "ACOUSTICS_MSVC_OB2 has no effect because the compiler is not MSVC")
+    endif()
+endif()

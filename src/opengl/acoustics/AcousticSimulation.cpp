@@ -137,15 +137,16 @@ glm::vec3 SampleCosineHemisphere(const glm::vec3& normal, std::mt19937& rng) {
 // ===========================================================================
 
 /// Eksponencijalno slabljenje energije u zraku: E = E0 * exp(-m_b * dist)
+/// `clampedAir` is std::max(0, m_b), computed once per run.
 OctaveBands AtDistance(
     const OctaveBands& energy,
     float dist,
-    const OctaveBands& air
+    const OctaveBands& clampedAir
 ) {
     OctaveBands result;
     const float d = std::max(0.0f, dist);
     for (size_t i = 0; i < OctaveBands::Count; ++i) {
-        result[i] = energy[i] * std::exp(-std::max(0.0f, air[i]) * d);
+        result[i] = energy[i] * std::exp(-clampedAir[i] * d);
     }
     return result;
 }
@@ -159,17 +160,77 @@ float MaxEnergy(const OctaveBands& e) {
 // DIO 4.3 - BINAURALNA DETEKCIJA TETIVE I ENERGIJSKI UPIS
 // ===========================================================================
 
+/// Values that do not change during one Simulator::Run.
+/// Expressions match the previous in-loop calculations; only their position moved.
+struct SimulationPrep {
+    glm::vec3 earCenter[2];
+    glm::vec3 headCenter{0.0f};
+    float earRadius = 0.0f;
+    float headRadius = 0.0f;
+    bool headShadow = false;
+    float speedOfSound = 0.0f;
+    /// c * Vd, with Vd = (4/3) * pi * rd^3. The chord is still divided by this product.
+    float depositDenominator = 0.0f;
+    /// c * maxDuration. Remaining distance is still this product minus distance traveled.
+    float maxPathLength = 0.0f;
+    OctaveBands headTransmission = OctaveBands::One();
+    OctaveBands clampedAir = OctaveBands::Zero();
+    std::vector<OctaveBands> reflectedEnergy;
+    std::vector<float> clampedScattering;
+    OctaveBands fallbackReflected = OctaveBands::Zero();
+    float fallbackScattering = 0.0f;
+};
+
+SimulationPrep PrepareSimulation(
+    const Receiver& receiver,
+    const Settings& cfg,
+    const AcousticMaterialLibrary& materials
+) {
+    SimulationPrep prep;
+    prep.earCenter[0] = receiver.LeftEar();
+    prep.earCenter[1] = receiver.RightEar();
+    prep.headCenter = receiver.headCenter;
+    prep.earRadius = receiver.earRadius;
+    prep.headRadius = receiver.headRadius;
+    prep.headShadow = receiver.headShadow;
+    prep.speedOfSound = cfg.speedOfSound;
+
+    for (size_t band = 0; band < OctaveBands::Count; ++band) {
+        const float transmission = 1.0f - receiver.headMaterialAbsorption[band];
+        prep.headTransmission[band] = std::clamp(transmission, 0.0f, 1.0f);
+        prep.clampedAir[band] = std::max(0.0f, cfg.airAbsorption[band]);
+    }
+
+    const float earVolume = (4.0f / 3.0f) * glm::pi<float>() * std::pow(receiver.earRadius, 3.0f);
+    prep.depositDenominator = cfg.speedOfSound * earVolume;
+    prep.maxPathLength = cfg.speedOfSound * cfg.maxDuration;
+
+    const size_t materialCount = materials.Count();
+    prep.reflectedEnergy.resize(materialCount);
+    prep.clampedScattering.resize(materialCount);
+    for (size_t id = 0; id < materialCount; ++id) {
+        const AcousticMaterial& material = materials.GetMaterial(static_cast<uint32_t>(id));
+        prep.reflectedEnergy[id] = material.ReflectedEnergy();
+        prep.clampedScattering[id] = std::clamp(material.scattering, 0.0f, 1.0f);
+    }
+
+    // Same out-of-range object as AcousticMaterialLibrary::GetMaterial.
+    const AcousticMaterial& fallback = materials.GetMaterial(static_cast<uint32_t>(materialCount));
+    prep.fallbackReflected = fallback.ReflectedEnergy();
+    prep.fallbackScattering = std::clamp(fallback.scattering, 0.0f, 1.0f);
+    return prep;
+}
+
 void CheckReceiver(
     const AcousticRay& ray,
     float segmentLength,
-    const Receiver& receiver,
-    const Settings& settings,
+    const SimulationPrep& prep,
     Echogram& out,
     TraceStats& stats
 ) {
     for (int side = 0; side < 2; ++side) {
         const bool isLeft = (side == 0);
-        const glm::vec3 ear = isLeft ? receiver.LeftEar() : receiver.RightEar();
+        const glm::vec3& ear = prep.earCenter[side];
 
         float nearT = 0.0f;
         float farT  = 0.0f;
@@ -178,7 +239,7 @@ void CheckReceiver(
         if (!IntersectSphere(
                 ray,
                 ear,
-                receiver.earRadius,
+                prep.earRadius,
                 0.0f,
                 segmentLength,
                 nearT,
@@ -205,14 +266,14 @@ void CheckReceiver(
 
         // Provjera fizikalnog ILD zasjenjenja sferom glave (koža/kosa)
         OctaveBands shadowFactor = OctaveBands::One();
-        if (receiver.headShadow) {
+        if (prep.headShadow) {
             float headNear = 0.0f;
             float headFar  = 0.0f;
 
             if (IntersectSphere(
                     ray,
-                    receiver.headCenter,
-                    receiver.headRadius,
+                    prep.headCenter,
+                    prep.headRadius,
                     0.0f,
                     segmentLength,
                     headNear,
@@ -223,8 +284,7 @@ void CheckReceiver(
                 // Frekvencijski zavisna apsorpcija tkiva glave (koža i kosa):
                 // Niske frekvencije prolaze (difrakcija), visoke se guše
                 for (size_t b = 0; b < OctaveBands::Count; ++b) {
-                    const float trans = 1.0f - receiver.headMaterialAbsorption[b];
-                    shadowFactor[b] = std::clamp(trans, 0.0f, 1.0f);
+                    shadowFactor[b] = prep.headTransmission[b];
                 }
             }
         }
@@ -233,20 +293,17 @@ void CheckReceiver(
         const OctaveBands arrivingEnergy = AtDistance(
             ray.energy,
             midT,
-            settings.airAbsorption
+            prep.clampedAir
         ) * shadowFactor;
-
-        // Zapremina detektora sfere uha: Vd = (4/3) * pi * rd^3
-        const float Vd = (4.0f / 3.0f) * glm::pi<float>() * std::pow(receiver.earRadius, 3.0f);
 
         // Fizikalna gustina energije prema teoretskoj osnovi:
         // Delta E_b = (E_b * l) / (c * Vd)
-        const float depositScale = chord / (settings.speedOfSound * Vd);
+        const float depositScale = chord / prep.depositDenominator;
         const OctaveBands depositedEnergy = arrivingEnergy * depositScale;
 
         // Vremenski interval boravka unutar sfere uha: [tStart, tEnd]
-        const float tStart = (ray.distanceTraveled + nearT) / settings.speedOfSound;
-        const float tEnd   = (ray.distanceTraveled + farT)  / settings.speedOfSound;
+        const float tStart = (ray.distanceTraveled + nearT) / prep.speedOfSound;
+        const float tEnd   = (ray.distanceTraveled + farT)  / prep.speedOfSound;
 
         // Kontinuirani raspodijeljeni upis tetive u vremenske binove ehograma (48 kHz)
         out.DepositChordSpan(isLeft, tStart, tEnd, depositedEnergy);
@@ -534,11 +591,13 @@ TraceStats Simulator::Run(
 
     TraceStats stats;
     std::mt19937 rng(cfg.randomSeed);
+    const SimulationPrep prep = PrepareSimulation(receiver, cfg, materials_);
 
     for (const auto& source : sources) {
         // Početna energija po zraci za ovaj izvor: E0 = power / N
         const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
         const float initialMaxEnergy = MaxEnergy(rayInitialEnergy);
+        const float energyCutoff = initialMaxEnergy * cfg.minEnergyFraction;
 
         if (initialMaxEnergy <= 0.0f) {
             continue; // Ugašen ili izvor nulte snage
@@ -591,8 +650,7 @@ if (cfg.enableDirectSound) {
                 }
 
                 // Preostala dozvoljena putanja do maxDuration
-                const float remainingDistance =
-                    cfg.speedOfSound * cfg.maxDuration - ray.distanceTraveled;
+                const float remainingDistance = prep.maxPathLength - ray.distanceTraveled;
 
                 if (remainingDistance <= 0.0f) {
                     break;
@@ -609,21 +667,21 @@ if (cfg.enableDirectSound) {
 
                 ++stats.segments;
 
-                
-// Kada je deterministicki direktni zvuk ukljucen,
-// Monte Carlo prijemnik obradjuje samo reflektovane zrake.
-// Time izbjegavamo dvostruko racunanje direktnog zvuka.
-if (!cfg.enableDirectSound ||
-    source.pattern != Source::Pattern::Omni ||
-    ray.bounceCount > 0) {
-    CheckReceiver(ray, segment, receiver, cfg, echogram, stats);
-}
+                // Kada je deterministicki direktni zvuk ukljucen,
+                // Monte Carlo prijemnik obradjuje samo reflektovane zrake
+                // za omnidirekcionalni izvor.
+                // Time izbjegavamo dvostruko racunanje direktnog zvuka.
+                if (!cfg.enableDirectSound ||
+                    source.pattern != Source::Pattern::Omni ||
+                    ray.bounceCount > 0) {
+                    CheckReceiver(ray, segment, prep, echogram, stats);
+                }
 
                 // Napredovanje zrake duž segmenta
                 ray.Advance(segment);
 
                 // Fizičko slabljenje u zraku duž segmenta (ISO 9613-1)
-                ray.energy = AtDistance(ray.energy, segment, cfg.airAbsorption);
+                ray.energy = AtDistance(ray.energy, segment, prep.clampedAir);
 
                 // Ako nema presjeka sa geometrijom, zraka napušta scenu
                 if (!hit.HasHit()) {
@@ -638,11 +696,18 @@ if (!cfg.enableDirectSound ||
                     break;
                 }
 
-                // Interakcija sa materijalom površine
-                const AcousticMaterial& material = materials_.GetMaterial(hit.materialId);
+                // Interakcija sa materijalom površine.
+                // Invalid ids keep GetMaterial's fallback coefficients.
+                const bool knownMaterial = hit.materialId < prep.reflectedEnergy.size();
+                const OctaveBands& reflected = knownMaterial
+                    ? prep.reflectedEnergy[hit.materialId]
+                    : prep.fallbackReflected;
+                const float scattering = knownMaterial
+                    ? prep.clampedScattering[hit.materialId]
+                    : prep.fallbackScattering;
 
                 // 1. Apsorpcija: energija se množi faktorom refleksije (1 - alpha_b)
-                ray.energy *= material.ReflectedEnergy();
+                ray.energy *= reflected;
 
                 // Orijentacija normale prema nailazećoj zraci
                 const glm::vec3 normal = SafeUnit(
@@ -654,7 +719,7 @@ if (!cfg.enableDirectSound ||
                 const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
 
                 // 3. Difuzno rasipanje (Lambertov kosinusni zakon)
-                const bool isDiffuse = Rand(rng) < std::clamp(material.scattering, 0.0f, 1.0f);
+                const bool isDiffuse = Rand(rng) < scattering;
                 const glm::vec3 nextDirection = isDiffuse
                     ? SampleCosineHemisphere(normal, rng)
                     : specularDir;
@@ -663,7 +728,7 @@ if (!cfg.enableDirectSound ||
                 // Zraka se s vjerovatnoćom p = 0.1 gasi, a preživjela skalira sa 1/(1-p)
                 // (nepristrasna ocjena bez unošenja varijanse u rane refleksije!)
                 const float currentMax = MaxEnergy(ray.energy);
-                if (currentMax < initialMaxEnergy * cfg.minEnergyFraction) {
+                if (currentMax < energyCutoff) {
                     if (Rand(rng) < cfg.russianRouletteProb) {
                         ++stats.russianRouletteKills;
                         break;
