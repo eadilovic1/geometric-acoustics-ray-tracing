@@ -51,7 +51,9 @@ add_library(${PROJECT_NAME} STATIC
         opengl/acoustics/AcousticGeometry.cpp
         
         opengl/acoustics/BVH.cpp
+        opengl/acoustics/CpuCapabilities.cpp
         opengl/acoustics/AcousticSimulation.cpp
+        opengl/acoustics/AcousticSimulationAVX2.cpp
         opengl/acoustics/DirectSound.cpp
         opengl/acoustics/RoomMetrics.cpp
 
@@ -63,6 +65,18 @@ add_library(${PROJECT_NAME} STATIC
         opengl/ui/RendererUI.cpp
         
 )
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i686|x86")
+    if(MSVC)
+        set_source_files_properties(opengl/acoustics/AcousticSimulationAVX2.cpp
+            PROPERTIES COMPILE_OPTIONS "/arch:AVX2"
+        )
+    else()
+        set_source_files_properties(opengl/acoustics/AcousticSimulationAVX2.cpp
+            PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma"
+        )
+    endif()
+endif()
 
 target_include_directories(${PROJECT_NAME} PUBLIC
     include
@@ -164,6 +178,7 @@ if(ACOUSTICS_MSVC_OB2)
             opengl/acoustics/AcousticGeometry.cpp
             opengl/acoustics/BVH.cpp
             opengl/acoustics/AcousticSimulation.cpp
+            opengl/acoustics/CpuCapabilities.cpp
             opengl/acoustics/RoomMetrics.cpp
             opengl/acoustics/BandpassFilter.cpp
             opengl/acoustics/ImpulseResponse.cpp
@@ -177,4 +192,12 @@ if(ACOUSTICS_MSVC_OB2)
     else()
         message(WARNING "ACOUSTICS_MSVC_OB2 has no effect because the compiler is not MSVC")
     endif()
+endif()
+
+# /arch:AVX2 stays on this file alone. /Ob2 is appended here so the later
+# O1 source-file options cannot replace the architecture flag.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i686|x86" AND MSVC AND ACOUSTICS_MSVC_OB2)
+    set_source_files_properties(opengl/acoustics/AcousticSimulationAVX2.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX2;$<$<CONFIG:RelWithDebInfo>:/Ob2>"
+    )
 endif()

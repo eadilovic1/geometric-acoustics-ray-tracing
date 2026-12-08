@@ -1,32 +1,48 @@
 #pragma once
 
+#include "acoustics/SimdMath.h"
+
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
-#include <cmath>
-#include <algorithm>
-#include <cstdint>
 
 /// 7 standard octave bands defined by ISO 3382-1:
 /// 125 Hz, 250 Hz, 500 Hz, 1000 Hz, 2000 Hz, 4000 Hz, 8000 Hz.
-struct OctaveBands {
+/// Stored as 8 floats (32-byte aligned) with values[7] always kept at 0.0f.
+/// The scalar path and every translation unit use the same seven-band loops below.
+/// SIMD workers call Exp4/Exp8 helpers for the air-absorption approximation.
+struct alignas(32) OctaveBands {
     static constexpr size_t Count = 7;
+    static constexpr size_t SimdWidth = 8;
     static constexpr std::array<float, Count> Frequencies = {
         125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f
     };
 
-    std::array<float, Count> values = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    alignas(32) std::array<float, SimdWidth> values = {
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    };
 
     constexpr OctaveBands() = default;
-    
+
     constexpr explicit OctaveBands(float all) {
-        values.fill(all);
+        for (size_t i = 0; i < Count; ++i) {
+            values[i] = all;
+        }
+        values[7] = 0.0f;
     }
-    
-    constexpr explicit OctaveBands(const std::array<float, Count>& vals) : values(vals) {}
-    
+
+    constexpr explicit OctaveBands(const std::array<float, Count>& vals) {
+        for (size_t i = 0; i < Count; ++i) {
+            values[i] = vals[i];
+        }
+        values[7] = 0.0f;
+    }
+
     constexpr OctaveBands(float b0, float b1, float b2, float b3, float b4, float b5, float b6)
-        : values{b0, b1, b2, b3, b4, b5, b6} {}
+        : values{b0, b1, b2, b3, b4, b5, b6, 0.0f} {}
 
     [[nodiscard]] static constexpr OctaveBands Zero() {
         return OctaveBands(0.0f);
@@ -101,8 +117,16 @@ struct OctaveBands {
 
     [[nodiscard]] float Average() const {
         float sum = 0.0f;
-        for (float v : values) sum += v;
+        for (size_t i = 0; i < Count; ++i) sum += values[i];
         return sum / static_cast<float>(Count);
+    }
+
+    [[nodiscard]] float MaxEnergy() const {
+        float m = values[0];
+        for (size_t i = 1; i < Count; ++i) {
+            m = std::max(m, values[i]);
+        }
+        return m;
     }
 
     [[nodiscard]] OctaveBands Clamped(float minVal = 0.0f, float maxVal = 1.0f) const {
@@ -110,9 +134,29 @@ struct OctaveBands {
         for (size_t i = 0; i < Count; ++i) {
             res.values[i] = std::clamp(values[i], minVal, maxVal);
         }
+        res.values[7] = 0.0f;
         return res;
     }
 };
+
+static_assert(sizeof(OctaveBands) == 32, "OctaveBands must be 32 bytes for AVX2 alignment");
+static_assert(alignof(OctaveBands) == 32, "OctaveBands must be 32-byte aligned");
+
+/// Exponential air absorption attenuation across all 7 octave bands:
+/// E_b = E0_b * exp(-max(0, air_b) * max(0, dist)), keeping values[7] == 0.0f.
+[[nodiscard]] inline OctaveBands AttenuateAtDistance(
+    const OctaveBands& energy,
+    float dist,
+    const OctaveBands& air
+) {
+    OctaveBands res;
+    const float d = std::max(0.0f, dist);
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        res.values[i] = energy.values[i] * std::exp(-std::max(0.0f, air.values[i]) * d);
+    }
+    res.values[7] = 0.0f;
+    return res;
+}
 
 /// Acoustic material properties.
 /// Direct physical analog to optical PBR:
@@ -128,13 +172,14 @@ struct AcousticMaterial {
     AcousticMaterial(std::string materialName, const OctaveBands& absCoeffs, float scatterCoeff = 0.1f, const OctaveBands& transCoeffs = OctaveBands(0.0f))
         : name(std::move(materialName)), absorption(absCoeffs), scattering(scatterCoeff), transmission(transCoeffs) {}
 
-    /// Returns reflected energy fraction per band: (1 - α_b - τ_b).
+    /// Returns reflected energy fraction per band: (1 - α_b - τ_b), keeping values[7] == 0.0f.
     [[nodiscard]] OctaveBands ReflectedEnergy() const {
         OctaveBands res;
         for (size_t i = 0; i < OctaveBands::Count; ++i) {
             const float rem = 1.0f - absorption.values[i] - transmission.values[i];
             res.values[i] = std::max(0.0f, rem);
         }
+        res.values[7] = 0.0f;
         return res;
     }
 };
@@ -169,3 +214,19 @@ private:
     void RegisterDefaultPresets();
     std::vector<AcousticMaterial> m_materials;
 };
+
+namespace acoustics::simd {
+
+/// Evaluates AttenuateAtDistance inside the AVX2-compiled translation unit (uses Exp8).
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+[[nodiscard]] OctaveBands AttenuateAtDistanceAvx2(
+    const OctaveBands& energy,
+    float dist,
+    const OctaveBands& air
+);
+
+/// Verifies OctaveBands AVX2 operators and ReflectedEnergy() inside the AVX2 unit.
+/// Caller must verify CpuSupportsAvx2AndFma() before invoking.
+[[nodiscard]] bool VerifyOctaveBandsAvx2();
+
+} // namespace acoustics::simd

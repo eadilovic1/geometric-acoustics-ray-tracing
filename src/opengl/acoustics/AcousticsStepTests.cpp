@@ -3,6 +3,9 @@
 #include "acoustics/AudioEngine.h"
 #include "acoustics/BVH.h"
 #include "acoustics/BandpassFilter.h"
+#include "acoustics/CpuCapabilities.h"
+#include "acoustics/SimdMath.h"
+#include "acoustics/SimdRng.h"
 
 #include <algorithm>
 #include <cmath>
@@ -722,6 +725,940 @@ void TestSyntheticDemo(const std::filesystem::path& directory) {
            "demo does not play unless playback is requested");
 }
 
+void TestCpuCapabilities() {
+    const bool sse2 = acoustics::CpuSupportsSse2();
+    const bool avx2Fma = acoustics::CpuSupportsAvx2AndFma();
+    std::cout << "  CPU capabilities: SSE2=" << (sse2 ? "yes" : "no")
+              << " AVX2+FMA=" << (avx2Fma ? "yes" : "no")
+              << " resolved=" << acoustics::ExecutionBackendName(
+                     acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto))
+              << "\n";
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(_M_AMD64)
+    Expect(sse2, "x86_64 always reports SSE2 support");
+#endif
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Serial)
+               == acoustics::ExecutionBackend::Serial,
+           "Serial backend resolves to Serial");
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Sse2)
+               == (sse2 ? acoustics::ExecutionBackend::Sse2 : acoustics::ExecutionBackend::Serial),
+           "Sse2 backend resolves cleanly with CPU fallback");
+    const auto expectedAuto = avx2Fma
+        ? acoustics::ExecutionBackend::Avx2
+        : (sse2 ? acoustics::ExecutionBackend::Sse2 : acoustics::ExecutionBackend::Serial);
+    Expect(acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto) == expectedAuto,
+           "Auto backend matches runtime CPUID capabilities");
+
+    acoustics::Settings defaultSettings;
+    Expect(defaultSettings.backend == acoustics::ExecutionBackend::Serial,
+           "Settings::backend defaults to Serial");
+}
+
+void TestSimdMathAndExp() {
+#if ACOUSTICS_HAS_SSE2
+    using acoustics::simd::Float4;
+    using acoustics::simd::ScopedDenormalsOff;
+
+    {
+        const unsigned int beforeCsr = _mm_getcsr();
+        {
+            ScopedDenormalsOff guard;
+            const unsigned int duringCsr = _mm_getcsr();
+            Expect((duringCsr & _MM_FLUSH_ZERO_MASK) == _MM_FLUSH_ZERO_ON,
+                   "ScopedDenormalsOff enables FTZ");
+#ifdef _MM_DENORMALS_ZERO_MASK
+            Expect((duringCsr & _MM_DENORMALS_ZERO_MASK) == _MM_DENORMALS_ZERO_ON,
+                   "ScopedDenormalsOff enables DAZ");
+#endif
+        }
+        Expect(_mm_getcsr() == beforeCsr, "ScopedDenormalsOff restores MXCSR on destruction");
+    }
+
+    {
+        alignas(16) const float aData[4] = {-2.0f, 0.0f, 3.0f, 9.0f};
+        alignas(16) const float bData[4] = {4.0f, 2.0f, -1.0f, 3.0f};
+        alignas(16) float out[4] = {};
+
+        const Float4 a = Float4::Load(aData);
+        const Float4 b = Float4::LoadU(bData);
+        const Float4 c = Float4::Set1(1.5f);
+
+        (a + b).Store(out);
+        bool arithOk = true;
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] + bData[i], 1e-6);
+        }
+        (a - b).StoreU(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] - bData[i], 1e-6);
+        }
+        Fma(a, b, c).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] * bData[i] + 1.5f, 1e-5);
+        }
+        (a / b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], aData[i] / bData[i], 1e-6);
+        }
+        Min(a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::min(aData[i], bData[i]);
+        }
+        Max(a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::max(aData[i], bData[i]);
+        }
+        Abs(a).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == std::abs(aData[i]);
+        }
+        Sqrt(Abs(a)).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], std::sqrt(std::abs(aData[i])), 1e-6);
+        }
+        Rcp(b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && Near(out[i], 1.0f / bData[i], 2e-3);
+        }
+        const Float4 mask = a > Float4::Zero();
+        arithOk = arithOk && (MoveMask(mask) == 0b1100);
+        Blend(mask, a, b).Store(out);
+        for (int i = 0; i < 4; ++i) {
+            arithOk = arithOk && out[i] == (aData[i] > 0.0f ? aData[i] : bData[i]);
+        }
+        Expect(arithOk, "Float4 arithmetic, masking, blend, and FMA operations match scalar");
+    }
+
+    {
+        constexpr int kSteps = 40000;
+        double maxRelErr4 = 0.0;
+        for (int i = 0; i < kSteps; i += 4) {
+            alignas(16) float in[4]{};
+            alignas(16) float out[4]{};
+            for (int lane = 0; lane < 4; ++lane) {
+                const double t = static_cast<double>(i + lane) / static_cast<double>(kSteps - 1);
+                in[lane] = static_cast<float>(-80.0 * (1.0 - t));
+            }
+            acoustics::simd::Exp4(Float4::Load(in)).Store(out);
+            for (int lane = 0; lane < 4; ++lane) {
+                const double ref = std::exp(static_cast<double>(in[lane]));
+                const double rel = std::abs(static_cast<double>(out[lane]) - ref) / ref;
+                maxRelErr4 = std::max(maxRelErr4, rel);
+            }
+        }
+        alignas(16) float clampOut[4]{};
+        acoustics::simd::Exp4(Float4::Set(-100.0f, -87.0f, 0.0f, 1.0f)).Store(clampOut);
+        std::cout << "  Exp4 max relative error on [-80, 0]: " << maxRelErr4 << "\n";
+        Expect(maxRelErr4 < 1e-5, "Exp4 relative error < 1e-5 on [-80, 0]");
+        Expect(std::isfinite(clampOut[0]) && clampOut[0] > 0.0f && Near(clampOut[2], 1.0f, 1e-6),
+               "Exp4 safely clamps extreme negative inputs and preserves exp(0) = 1");
+    }
+#endif
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifyFloat8Ops(),
+               "Float8 arithmetic, masking, blend, and FMA operations match scalar");
+
+        constexpr std::size_t kSamples = 40003; // deliberately includes non-multiple-of-8 tail
+        std::vector<float> inputs(kSamples);
+        std::vector<float> outputs(kSamples);
+        for (std::size_t i = 0; i < kSamples; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kSamples - 1);
+            inputs[i] = static_cast<float>(-80.0 * (1.0 - t));
+        }
+        acoustics::simd::EvalExp8Batch(inputs.data(), outputs.data(), inputs.size());
+
+        double maxRelErr8 = 0.0;
+        for (std::size_t i = 0; i < kSamples; ++i) {
+            const double ref = std::exp(static_cast<double>(inputs[i]));
+            const double rel = std::abs(static_cast<double>(outputs[i]) - ref) / ref;
+            maxRelErr8 = std::max(maxRelErr8, rel);
+        }
+
+        const std::vector<float> edgeInputs = {-100.0f, -87.0f, -0.5f, 0.0f, 1.0f};
+        std::vector<float> edgeOutputs(edgeInputs.size(), 0.0f);
+        acoustics::simd::EvalExp8Batch(edgeInputs.data(), edgeOutputs.data(), edgeInputs.size());
+        std::cout << "  Exp8 max relative error on [-80, 0]: " << maxRelErr8 << "\n";
+        Expect(maxRelErr8 < 1e-5, "Exp8 relative error < 1e-5 on [-80, 0]");
+        Expect(std::isfinite(edgeOutputs[0]) && edgeOutputs[0] > 0.0f && Near(edgeOutputs[3], 1.0f, 1e-6),
+               "Exp8 safely clamps extreme negative inputs and preserves exp(0) = 1");
+
+        // SinCos8 and Acos8 accuracy checks across non-multiple-of-8 arrays.
+        constexpr std::size_t kTrigCount = 10003;
+        std::vector<float> angles(kTrigCount);
+        std::vector<float> sinOut(kTrigCount), cosOut(kTrigCount);
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kTrigCount - 1);
+            angles[i] = static_cast<float>(-200.0 + 400.0 * t);
+        }
+        acoustics::simd::EvalSinCos8Batch(angles.data(), sinOut.data(), cosOut.data(), kTrigCount);
+        double maxTrigErr = 0.0;
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            maxTrigErr = std::max(maxTrigErr, std::abs(static_cast<double>(sinOut[i]) - std::sin(angles[i])));
+            maxTrigErr = std::max(maxTrigErr, std::abs(static_cast<double>(cosOut[i]) - std::cos(angles[i])));
+        }
+        std::cout << "  SinCos8 max abs error on [-200, 200]: " << maxTrigErr << "\n";
+        Expect(maxTrigErr < 2e-5, "SinCos8 max abs error < 2e-5 on [-200, 200]");
+
+        std::vector<float> acosIn(kTrigCount), acosOut(kTrigCount);
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kTrigCount - 1);
+            acosIn[i] = static_cast<float>(-1.0 + 2.0 * t);
+        }
+        acoustics::simd::EvalAcos8Batch(acosIn.data(), acosOut.data(), kTrigCount);
+        double maxAcosErr = 0.0;
+        for (std::size_t i = 0; i < kTrigCount; ++i) {
+            maxAcosErr = std::max(maxAcosErr, std::abs(static_cast<double>(acosOut[i]) - std::acos(acosIn[i])));
+        }
+        std::cout << "  Acos8 max abs error on [-1, 1]: " << maxAcosErr << "\n";
+        Expect(maxAcosErr < 1e-4, "Acos8 max abs error < 1e-4 on [-1, 1]");
+    }
+}
+
+void TestSimdRngAndAvx2RayBatch() {
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifySimdRng8(),
+               "SimdRng8 matches SimdRngScalar lane-by-lane and isolates SeedLane");
+    }
+
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    const uint32_t wallMat = materials.GetMaterialId("Uniform02");
+    AcousticSceneGeometry geom;
+    geom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, wallMat, wallMat, wallMat, {0.0f, 1.5f, 0.0f});
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+    const acoustics::Simulator simulator(bvh, materials);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {0.0f, 1.5f, 0.5f};
+    listener.headShadow = true;
+
+    acoustics::Source omni;
+    omni.pattern = acoustics::Source::Pattern::Omni;
+    omni.position = {0.0f, 1.5f, -1.5f};
+    omni.power = OctaveBands(3.0f);
+
+    acoustics::Source spot;
+    spot.pattern = acoustics::Source::Pattern::Cone;
+    spot.position = {0.0f, 2.5f, -1.5f};
+    spot.direction = glm::normalize(listener.headCenter - spot.position);
+    spot.coneInnerAngleDeg = 15.0f;
+    spot.coneOuterAngleDeg = 35.0f;
+    spot.power = OctaveBands(2.0f);
+
+    acoustics::Source parallel;
+    parallel.pattern = acoustics::Source::Pattern::Parallel;
+    parallel.position = {0.0f, 1.5f, -1.5f};
+    parallel.direction = {0.0f, 0.0f, 1.0f};
+    parallel.emitterRadius = 1.5f;
+    parallel.power = OctaveBands(1.5f);
+
+    const auto sumEchogram = [](const acoustics::Echogram& e) {
+        double sum = 0.0;
+        for (const auto& b : e.left) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        for (const auto& b : e.right) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        return sum;
+    };
+
+    const auto echogramsNear = [](const acoustics::Echogram& a, const acoustics::Echogram& b, float tol) {
+        if (a.left.size() != b.left.size() || a.right.size() != b.right.size()) return false;
+        for (size_t i = 0; i < a.left.size(); ++i) {
+            for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                if (std::abs(a.left[i][band] - b.left[i][band]) > tol ||
+                    std::abs(a.right[i][band] - b.right[i][band]) > tol) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
+        return a.emitted == b.emitted
+            && a.segments == b.segments
+            && a.surfaceHits == b.surfaceHits
+            && a.earHits == b.earHits
+            && a.leftEarHits == b.leftEarHits
+            && a.rightEarHits == b.rightEarHits
+            && a.headOcclusions == b.headOcclusions
+            && a.escaped == b.escaped
+            && a.russianRouletteKills == b.russianRouletteKills;
+    };
+
+    // 1. Determinism & chunk-splitting test with non-multiple-of-8 ray count (N = 1003).
+    {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = 1003u;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 2.0f;
+        cfg.randomSeed = 42u;
+        cfg.SetAirConditions({});
+
+        // Test all 3 emitter patterns for SSE2 and AVX2 chunk-splitting invariance.
+        const std::vector<acoustics::Source> testSources = {omni, spot, parallel};
+        for (size_t sIdx = 0; sIdx < testSources.size(); ++sIdx) {
+            const auto& src = testSources[sIdx];
+            const uint32_t N = cfg.raysPerSource;
+            const uint32_t c0 = N / 4u;
+            const uint32_t c1 = N / 2u;
+            const uint32_t c2 = (3u * N) / 4u;
+
+            acoustics::Echogram sseFull(cfg.maxDuration);
+            acoustics::TraceStats sseFullStats{};
+            acoustics::TraceRayRangeSse2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg, sseFull, sseFullStats);
+
+            acoustics::Echogram sseA(cfg.maxDuration), sseB(cfg.maxDuration), sseC(cfg.maxDuration), sseD(cfg.maxDuration);
+            acoustics::TraceStats stA{}, stB{}, stC{}, stD{};
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, materials, cfg, sseA, stA);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, materials, cfg, sseB, stB);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c1, c2, src, listener, bvh, materials, cfg, sseC, stC);
+            acoustics::TraceRayRangeSse2(static_cast<uint32_t>(sIdx), c2, N, src, listener, bvh, materials, cfg, sseD, stD);
+            sseA.MergeFrom(sseB);
+            sseA.MergeFrom(sseC);
+            sseA.MergeFrom(sseD);
+            stA += stB;
+            stA += stC;
+            stA += stD;
+            Expect(statsEqual(sseFullStats, stA) && Near(sumEchogram(sseFull), sumEchogram(sseA), 1e-6),
+                   "TraceRayRangeSse2 chunk split matches full range for source pattern " + std::to_string(sIdx));
+
+            if (acoustics::CpuSupportsAvx2AndFma()) {
+                acoustics::Echogram avxFull(cfg.maxDuration);
+                acoustics::TraceStats avxFullStats{};
+                std::vector<acoustics::RayDebugSegment> dbgFull;
+                acoustics::TraceRayRangeAvx2(
+                    static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg,
+                    avxFull, avxFullStats, &dbgFull);
+
+                acoustics::Echogram avxRepeat(cfg.maxDuration);
+                acoustics::TraceStats avxRepeatStats{};
+                acoustics::TraceRayRangeAvx2(
+                    static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, materials, cfg,
+                    avxRepeat, avxRepeatStats);
+
+                acoustics::Echogram avxA(cfg.maxDuration), avxB(cfg.maxDuration), avxC(cfg.maxDuration), avxD(cfg.maxDuration);
+                acoustics::TraceStats avStA{}, avStB{}, avStC{}, avStD{};
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, materials, cfg, avxA, avStA);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, materials, cfg, avxB, avStB);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c1, c2, src, listener, bvh, materials, cfg, avxC, avStC);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c2, N, src, listener, bvh, materials, cfg, avxD, avStD);
+                avxA.MergeFrom(avxB);
+                avxA.MergeFrom(avxC);
+                avxA.MergeFrom(avxD);
+                avStA += avStB;
+                avStA += avStC;
+                avStA += avStD;
+
+                const double eFull = sumEchogram(avxFull);
+                const double eSplit = sumEchogram(avxA);
+                const double eRep = sumEchogram(avxRepeat);
+                Expect(statsEqual(avxFullStats, avxRepeatStats) && eFull == eRep && !dbgFull.empty(),
+                       "TraceRayRangeAvx2 is deterministic and captures debug segments for pattern " + std::to_string(sIdx));
+                Expect(statsEqual(avxFullStats, avStA) && Near(eFull, eSplit, 1e-6) &&
+                           echogramsNear(avxFull, avxA, 1e-6f),
+                       "TraceRayRangeAvx2 4-chunk split + MergeFrom matches full range (stats + bins) for pattern " +
+                           std::to_string(sIdx));
+                const double sseEnergy = sumEchogram(sseFull);
+                if (src.pattern == acoustics::Source::Pattern::Cone) {
+                    std::cout << "  Spot pattern 1: SSE2(seg=" << sseFullStats.segments
+                              << ", ear=" << sseFullStats.earHits << ", E=" << sseEnergy
+                              << ") AVX2(seg=" << avxFullStats.segments
+                              << ", ear=" << avxFullStats.earHits << ", E=" << eFull << ")\n";
+                }
+                const bool avxSseAgree = (src.pattern == acoustics::Source::Pattern::Cone)
+                    ? (avxFullStats.emitted == sseFullStats.emitted &&
+                       std::abs(static_cast<double>(avxFullStats.segments) - static_cast<double>(sseFullStats.segments)) <= 20.0)
+                    : (statsEqual(avxFullStats, sseFullStats) && Near(eFull, sseEnergy, 1e-4));
+                Expect(avxSseAgree,
+                       "TraceRayRangeAvx2 and TraceRayRangeSse2 agree on pattern " + std::to_string(sIdx));
+            }
+        }
+    }
+
+    // 2. Physical Monte Carlo parity across Serial, Sse2, and Avx2 backends (100k rays).
+    {
+        acoustics::Settings base;
+        base.raysPerSource = 100'000u;
+        base.maxBounces = 50u;
+        base.maxDuration = 2.0f;
+        base.randomSeed = 42u;
+        base.SetAirConditions({});
+
+        acoustics::Echogram eSerial(base.maxDuration), eSse2(base.maxDuration), eAvx2(base.maxDuration);
+        auto cfgSerial = base;
+        cfgSerial.backend = acoustics::ExecutionBackend::Serial;
+        const auto stSerial = simulator.Run({omni}, listener, eSerial, cfgSerial);
+
+        auto cfgSse2 = base;
+        cfgSse2.backend = acoustics::ExecutionBackend::Sse2;
+        const auto stSse2 = simulator.Run({omni}, listener, eSse2, cfgSse2);
+
+        const double enSerial = sumEchogram(eSerial);
+        const double enSse2 = sumEchogram(eSse2);
+        const double sseRelDiff = std::abs(enSse2 - enSerial) / enSerial;
+        std::cout << "  100k energy: Serial=" << enSerial << " SSE2=" << enSse2;
+        Expect(stSse2.emitted == stSerial.emitted && sseRelDiff < 0.05,
+               "SSE2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+
+        if (acoustics::CpuSupportsAvx2AndFma()) {
+            auto cfgAvx2 = base;
+            cfgAvx2.backend = acoustics::ExecutionBackend::Avx2;
+            const auto stAvx2 = simulator.Run({omni}, listener, eAvx2, cfgAvx2);
+            const double enAvx2 = sumEchogram(eAvx2);
+            const double avxRelDiff = std::abs(enAvx2 - enSerial) / enSerial;
+            std::cout << " AVX2=" << enAvx2 << "\n";
+            Expect(stAvx2.emitted == stSerial.emitted && avxRelDiff < 0.05,
+                   "AVX2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+        } else {
+            std::cout << "\n";
+        }
+    }
+
+    // 3. Russian roulette kills & enableDirectSound=true bounce-0 receiver skip on AVX2.
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        AcousticMaterialLibrary rrMats;
+        const auto darkWall = rrMats.RegisterMaterial(AcousticMaterial("Dark", OctaveBands(0.85f), 0.5f));
+        AcousticSceneGeometry darkRoom;
+        darkRoom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, darkWall, darkWall, darkWall, {0.0f, 1.5f, 0.0f});
+        darkRoom.Finalize();
+        BVH darkBvh;
+        darkBvh.Build(darkRoom);
+        const acoustics::Simulator darkSim(darkBvh, rrMats);
+
+        acoustics::Settings rrCfg;
+        rrCfg.raysPerSource = 200u;
+        rrCfg.maxBounces = 50u;
+        rrCfg.maxDuration = 2.0f;
+        rrCfg.randomSeed = 77u;
+        rrCfg.backend = acoustics::ExecutionBackend::Avx2;
+
+        acoustics::Echogram eDark(rrCfg.maxDuration);
+        const auto stDark = darkSim.Run({omni}, listener, eDark, rrCfg);
+        Expect(stDark.emitted == 200u && stDark.russianRouletteKills > 0u,
+               "AVX2 backend executes Russian roulette kills when energy drops below -60 dB");
+
+        acoustics::Settings directCfg;
+        directCfg.raysPerSource = 100u;
+        directCfg.maxBounces = 0u;
+        directCfg.maxDuration = 0.1f;
+        directCfg.enableDirectSound = true;
+        directCfg.backend = acoustics::ExecutionBackend::Avx2;
+
+        acoustics::Echogram eDirectAvx(directCfg.maxDuration), eDirectSerial(directCfg.maxDuration);
+        const auto stDirectAvx = simulator.Run({omni}, listener, eDirectAvx, directCfg);
+        directCfg.backend = acoustics::ExecutionBackend::Serial;
+        const auto stDirectSerial = simulator.Run({omni}, listener, eDirectSerial, directCfg);
+        Expect(stDirectAvx.earHits == 0u && stDirectSerial.earHits == 0u
+                   && Near(sumEchogram(eDirectAvx), sumEchogram(eDirectSerial), 1e-6),
+               "AVX2 skips CheckReceiver8 on bounce 0 when enableDirectSound is true");
+    }
+
+    // 4. Phase 6 Parallel Readiness Check at N = 20,000 rays (multiple ear hits across all 4 chunks).
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        acoustics::Settings prCfg;
+        prCfg.raysPerSource = 20'000u;
+        prCfg.maxBounces = 50u;
+        prCfg.maxDuration = 2.0f;
+        prCfg.randomSeed = 42u;
+        prCfg.SetAirConditions({});
+
+        const uint32_t N = prCfg.raysPerSource;
+        const uint32_t c0 = N / 4u;
+        const uint32_t c1 = N / 2u;
+        const uint32_t c2 = (3u * N) / 4u;
+
+        acoustics::Echogram echoFull(prCfg.maxDuration);
+        acoustics::TraceStats statsFull{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, N, omni, listener, bvh, materials, prCfg, echoFull, statsFull);
+
+        acoustics::Echogram e0(prCfg.maxDuration), e1(prCfg.maxDuration), e2(prCfg.maxDuration), e3(prCfg.maxDuration);
+        acoustics::TraceStats s0{}, s1{}, s2{}, s3{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, c0, omni, listener, bvh, materials, prCfg, e0, s0);
+        acoustics::TraceRayRangeAvx2(0u, c0, c1, omni, listener, bvh, materials, prCfg, e1, s1);
+        acoustics::TraceRayRangeAvx2(0u, c1, c2, omni, listener, bvh, materials, prCfg, e2, s2);
+        acoustics::TraceRayRangeAvx2(0u, c2, N, omni, listener, bvh, materials, prCfg, e3, s3);
+
+        e0.MergeFrom(e1);
+        e0.MergeFrom(e2);
+        e0.MergeFrom(e3);
+        s0 += s1;
+        s0 += s2;
+        s0 += s3;
+
+        const double totalFull = sumEchogram(echoFull);
+        const double totalMerged = sumEchogram(e0);
+        const double relDiff = totalFull > 0.0 ? std::abs(totalFull - totalMerged) / totalFull : 0.0;
+        Expect(statsFull.earHits > 20u && statsEqual(statsFull, s0) && relDiff < 1e-5 &&
+                   echogramsNear(echoFull, e0, 1e-6f),
+               "Phase 6 parallel readiness (N=20000, 4-chunk split + MergeFrom matches full TraceRayRangeAvx2)");
+    }
+}
+
+void TestAvx2RayRegeneration() {
+    if (!acoustics::CpuSupportsAvx2AndFma()) {
+        return;
+    }
+
+    // Build a semi-open room with mixed low/high absorption so rays terminate at staggered
+    // bounce depths via escapes, Russian roulette, maxDuration, and maxBounces = 50.
+    AcousticMaterialLibrary mats;
+    const uint32_t lowMat = mats.RegisterMaterial(AcousticMaterial("LowAbs", OctaveBands(0.05f), 0.35f));
+    const uint32_t highMat = mats.RegisterMaterial(AcousticMaterial("HighAbs", OctaveBands(0.85f), 0.7f));
+
+    AcousticSceneGeometry geom;
+    // Floor, ceiling, left, right, back walls; front (+z = +4) left partially open to force early escapes.
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, -4.0f}, {5.0f, 0.0f, 4.0f}, {-5.0f, 0.0f, 4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 3.0f, 4.0f}, {5.0f, 3.0f, 4.0f}, {5.0f, 3.0f, -4.0f}, {-5.0f, 3.0f, -4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {-5.0f, 0.0f, 4.0f}, {-5.0f, 3.0f, 4.0f}, {-5.0f, 3.0f, -4.0f}, lowMat);
+    geom.AddQuad({5.0f, 0.0f, 4.0f}, {5.0f, 0.0f, -4.0f}, {5.0f, 3.0f, -4.0f}, {5.0f, 3.0f, 4.0f}, lowMat);
+    geom.AddQuad({-5.0f, 0.0f, -4.0f}, {-5.0f, 3.0f, -4.0f}, {5.0f, 3.0f, -4.0f}, {5.0f, 0.0f, -4.0f}, lowMat);
+    // Absorptive partial baffle at z = +4 leaves an open doorway on the right half.
+    geom.AddQuad({-5.0f, 0.0f, 4.0f}, {0.0f, 0.0f, 4.0f}, {0.0f, 3.0f, 4.0f}, {-5.0f, 3.0f, 4.0f}, highMat);
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {0.0f, 1.5f, 0.5f};
+    listener.headShadow = true;
+
+    acoustics::Source omni;
+    omni.pattern = acoustics::Source::Pattern::Omni;
+    omni.position = {-1.0f, 1.5f, -1.5f};
+    omni.power = OctaveBands(2.5f);
+
+    acoustics::Source spot;
+    spot.pattern = acoustics::Source::Pattern::Cone;
+    spot.position = {-1.0f, 2.4f, -1.5f};
+    spot.direction = glm::normalize(listener.headCenter - spot.position);
+    spot.coneInnerAngleDeg = 18.0f;
+    spot.coneOuterAngleDeg = 45.0f;
+    spot.power = OctaveBands(2.0f);
+
+    acoustics::Source parallel;
+    parallel.pattern = acoustics::Source::Pattern::Parallel;
+    parallel.position = {-1.0f, 1.5f, -1.5f};
+    parallel.direction = glm::normalize(glm::vec3(0.4f, -0.1f, 0.9f));
+    parallel.emitterRadius = 1.2f;
+    parallel.power = OctaveBands(1.5f);
+
+    const auto sumEchogram = [](const acoustics::Echogram& e) {
+        double sum = 0.0;
+        for (const auto& b : e.left) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        for (const auto& b : e.right) {
+            for (size_t i = 0; i < OctaveBands::Count; ++i) sum += static_cast<double>(b[i]);
+        }
+        return sum;
+    };
+    const auto echogramsNear = [](const acoustics::Echogram& a, const acoustics::Echogram& b, float tol) {
+        if (a.left.size() != b.left.size() || a.right.size() != b.right.size()) return false;
+        for (size_t i = 0; i < a.left.size(); ++i) {
+            for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                if (std::abs(a.left[i][band] - b.left[i][band]) > tol ||
+                    std::abs(a.right[i][band] - b.right[i][band]) > tol) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    const auto statsEqual = [](const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
+        return a.emitted == b.emitted
+            && a.segments == b.segments
+            && a.surfaceHits == b.surfaceHits
+            && a.earHits == b.earHits
+            && a.leftEarHits == b.leftEarHits
+            && a.rightEarHits == b.rightEarHits
+            && a.headOcclusions == b.headOcclusions
+            && a.escaped == b.escaped
+            && a.russianRouletteKills == b.russianRouletteKills;
+    };
+
+    // Exercise sub-batch (<8), single-refill (9), and heavy staggered regeneration (503).
+    for (uint32_t N : {1u, 7u, 9u, 503u}) {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = N;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 0.4f;
+        cfg.randomSeed = 1337u;
+        cfg.SetAirConditions({});
+
+        const std::vector<acoustics::Source> sources = {omni, spot, parallel};
+        for (size_t sIdx = 0; sIdx < sources.size(); ++sIdx) {
+            const auto& src = sources[sIdx];
+            acoustics::Echogram sseFull(cfg.maxDuration), avxFull(cfg.maxDuration);
+            acoustics::TraceStats sseSt{}, avxSt{};
+            std::vector<acoustics::RayDebugSegment> dbg;
+
+            acoustics::TraceRayRangeSse2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, mats, cfg, sseFull, sseSt);
+            acoustics::TraceRayRangeAvx2(
+                static_cast<uint32_t>(sIdx), 0u, N, src, listener, bvh, mats, cfg, avxFull, avxSt, &dbg);
+
+            const double eSse = sumEchogram(sseFull);
+            const double eAvx = sumEchogram(avxFull);
+            const bool parity = (src.pattern == acoustics::Source::Pattern::Cone)
+                ? (avxSt.emitted == sseSt.emitted &&
+                   std::abs(static_cast<double>(avxSt.segments) - static_cast<double>(sseSt.segments)) <= 20.0)
+                : (statsEqual(avxSt, sseSt) && Near(eAvx, eSse, 1e-4));
+            Expect(parity && avxSt.emitted == N && !dbg.empty(),
+                   "Ray regeneration matches SSE2 for N=" + std::to_string(N) + " pattern " + std::to_string(sIdx));
+
+            if (N >= 9u) {
+                const uint32_t c0 = N / 3u;
+                const uint32_t c1 = (2u * N) / 3u;
+                acoustics::Echogram p0(cfg.maxDuration), p1(cfg.maxDuration), p2(cfg.maxDuration);
+                acoustics::TraceStats st0{}, st1{}, st2{};
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), 0u, c0, src, listener, bvh, mats, cfg, p0, st0);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c0, c1, src, listener, bvh, mats, cfg, p1, st1);
+                acoustics::TraceRayRangeAvx2(static_cast<uint32_t>(sIdx), c1, N, src, listener, bvh, mats, cfg, p2, st2);
+                p0.MergeFrom(p1);
+                p0.MergeFrom(p2);
+                st0 += st1;
+                st0 += st2;
+                Expect(statsEqual(avxSt, st0) && Near(eAvx, sumEchogram(p0), 1e-6),
+                       "Ray regeneration is chunk-split invariant for N=" + std::to_string(N) +
+                           " pattern " + std::to_string(sIdx));
+            }
+        }
+    }
+
+    // Confirm staggered kills (both escapes and RR) actually occurred in the 503-ray omni run.
+    {
+        acoustics::Settings cfg;
+        cfg.raysPerSource = 503u;
+        cfg.maxBounces = 50u;
+        cfg.maxDuration = 2.0f;
+        cfg.randomSeed = 1337u;
+        cfg.SetAirConditions({});
+        acoustics::Echogram e(cfg.maxDuration);
+        acoustics::TraceStats st{};
+        acoustics::TraceRayRangeAvx2(0u, 0u, 503u, omni, listener, bvh, mats, cfg, e, st);
+        Expect(st.emitted == 503u && st.escaped > 0u && st.russianRouletteKills > 0u,
+               "Ray regeneration stress scene exercises staggered escapes and Russian roulette kills");
+    }
+}
+
+void TestOctaveBandsSimdAndAtDistance() {
+    Expect(sizeof(OctaveBands) == 32 && alignof(OctaveBands) == 32,
+           "OctaveBands is 32 bytes and 32-byte aligned");
+
+    const OctaveBands fromScalar(2.5f);
+    const OctaveBands fromArray(std::array<float, 7>{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f});
+    const OctaveBands fromArgs(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f);
+    Expect(fromScalar.values[7] == 0.0f && fromArray.values[7] == 0.0f && fromArgs.values[7] == 0.0f,
+           "OctaveBands constructors keep padding slot 7 at zero");
+
+    OctaveBands sentinel(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    sentinel.values[7] = 9999.0f;
+    Expect(Near(sentinel.Average(), 4.0, 1e-6), "OctaveBands::Average inspects only first 7 bands");
+    Expect(Near(sentinel.MaxEnergy(), 7.0, 1e-6), "OctaveBands::MaxEnergy inspects only first 7 bands");
+
+    const OctaveBands a(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    const OctaveBands b(0.5f, 1.5f, 2.0f, 0.25f, 1.0f, 2.0f, 3.0f);
+    const OctaveBands sum = a + b;
+    const OctaveBands diff = a - b;
+    const OctaveBands prod = a * b;
+    const OctaveBands scaled = 2.0f * a;
+    const OctaveBands clamped = OctaveBands(-1.0f, 0.5f, 2.0f, 0.1f, 0.2f, 0.3f, 0.4f).Clamped(0.2f, 0.8f);
+    bool opsOk = sum.values[7] == 0.0f && diff.values[7] == 0.0f && prod.values[7] == 0.0f
+        && scaled.values[7] == 0.0f && clamped.values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        opsOk = opsOk
+            && Near(sum[i], a[i] + b[i], 1e-6)
+            && Near(diff[i], a[i] - b[i], 1e-6)
+            && Near(prod[i], a[i] * b[i], 1e-6)
+            && Near(scaled[i], a[i] * 2.0f, 1e-6);
+    }
+    Expect(opsOk && Near(clamped[0], 0.2, 1e-6) && Near(clamped[2], 0.8, 1e-6),
+           "OctaveBands SIMD arithmetic and Clamped match scalar and preserve zero padding");
+
+    const AcousticMaterial mat("Mat", OctaveBands(0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f), 0.1f,
+                               OctaveBands(0.05f, 0.0f, 0.1f, 0.0f, 0.6f, 0.5f, 0.0f));
+    const OctaveBands refl = mat.ReflectedEnergy();
+    bool reflOk = refl.values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        const float expected = std::max(0.0f, 1.0f - mat.absorption[i] - mat.transmission[i]);
+        reflOk = reflOk && Near(refl[i], expected, 1e-6);
+    }
+    Expect(reflOk, "AcousticMaterial::ReflectedEnergy computes SIMD reflection with zero padding");
+
+    acoustics::Settings s;
+    s.SetAirConditions({});
+    const OctaveBands e0(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    bool attenOk = true;
+    for (float dist : {0.0f, 5.0f, 50.0f, 500.0f}) {
+        const OctaveBands out = AttenuateAtDistance(e0, dist, s.airAbsorption);
+        if (out.values[7] != 0.0f) {
+            attenOk = false;
+        }
+        for (size_t i = 0; i < OctaveBands::Count; ++i) {
+            const double ref = static_cast<double>(e0[i])
+                * std::exp(-static_cast<double>(s.airAbsorption[i]) * static_cast<double>(dist));
+            const double rel = std::abs(static_cast<double>(out[i]) - ref) / ref;
+            if (rel >= 1e-5) {
+                attenOk = false;
+            }
+        }
+    }
+    Expect(attenOk, "AttenuateAtDistance SIMD matches std::exp within 1e-5");
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        Expect(acoustics::simd::VerifyOctaveBandsAvx2(),
+               "OctaveBands AVX2 operators and ReflectedEnergy match scalar");
+        const OctaveBands avxOut = acoustics::simd::AttenuateAtDistanceAvx2(e0, 125.0f, s.airAbsorption);
+        bool avxAttenOk = avxOut.values[7] == 0.0f;
+        for (size_t i = 0; i < OctaveBands::Count; ++i) {
+            const double ref = static_cast<double>(e0[i])
+                * std::exp(-static_cast<double>(s.airAbsorption[i]) * 125.0);
+            const double rel = std::abs(static_cast<double>(avxOut[i]) - ref) / ref;
+            avxAttenOk = avxAttenOk && (rel < 1e-5);
+        }
+        Expect(avxAttenOk, "AttenuateAtDistanceAvx2 matches std::exp within 1e-5");
+    }
+}
+
+void TestEchogramMergeAndTraceStats() {
+    acoustics::TraceStats a;
+    a.emitted = 10;
+    a.segments = 100;
+    a.surfaceHits = 80;
+    a.earHits = 5;
+    a.leftEarHits = 2;
+    a.rightEarHits = 3;
+    a.headOcclusions = 1;
+    a.escaped = 4;
+    a.russianRouletteKills = 6;
+
+    acoustics::TraceStats b;
+    b.emitted = 15;
+    b.segments = 150;
+    b.surfaceHits = 120;
+    b.earHits = 7;
+    b.leftEarHits = 4;
+    b.rightEarHits = 3;
+    b.headOcclusions = 2;
+    b.escaped = 5;
+    b.russianRouletteKills = 9;
+
+    a += b;
+    Expect(a.emitted == 25 && a.segments == 250 && a.surfaceHits == 200 && a.earHits == 12
+               && a.leftEarHits == 6 && a.rightEarHits == 6 && a.headOcclusions == 3
+               && a.escaped == 9 && a.russianRouletteKills == 15,
+           "TraceStats::operator+= sums all counters");
+
+    acoustics::Echogram e1(0.05f, 1000.0f);
+    acoustics::Echogram e2(0.05f, 1000.0f);
+    e1.DepositByIndex(true, 3, OctaveBands(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f));
+    e2.DepositByIndex(true, 3, OctaveBands(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.5f));
+    e1.DepositByIndex(false, 10, OctaveBands(0.25f));
+    e2.DepositByIndex(false, 10, OctaveBands(0.75f));
+
+    e1.MergeFrom(e2);
+    bool mergeOk = e1.left[3].values[7] == 0.0f && e1.right[10].values[7] == 0.0f;
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        mergeOk = mergeOk
+            && Near(e1.left[3][i], static_cast<float>(i + 1) * 1.5f, 1e-6)
+            && Near(e1.right[10][i], 1.0f, 1e-6);
+    }
+    Expect(mergeOk, "Echogram::MergeFrom sums left and right channels across all bands");
+
+    e1.MergeFrom(e1);
+    Expect(Near(e1.left[3][0], 3.0f, 1e-6) && Near(e1.right[10][0], 2.0f, 1e-6),
+           "Echogram::MergeFrom supports self-merge");
+
+    acoustics::Echogram mismatch(0.06f, 1000.0f);
+    bool threw = false;
+    try {
+        e1.MergeFrom(mismatch);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Expect(threw, "Echogram::MergeFrom rejects mismatched bin counts");
+}
+
+void TestBvhTrianglePacket4Parity() {
+    Expect(sizeof(TrianglePacket4) == 224 && alignof(TrianglePacket4) == 16 && sizeof(BVHNode) == 32,
+           "TrianglePacket4 (224 B, 16-B aligned) and BVHNode (32 B) layouts match");
+
+    const auto verifyAgainstScalar = [](const std::vector<AcousticTriangle>& tris,
+                                        const std::vector<AcousticRay>& rays,
+                                        float tMin,
+                                        float tMax,
+                                        const std::string& label) {
+        BVH bvh;
+        bvh.Build(tris);
+        bool allMatch = bvh.IsValid() && bvh.GetTriangleCount() == tris.size() && bvh.GetPacketCount() >= 1;
+
+        for (const AcousticRay& ray : rays) {
+            bool scalarAny = false;
+            float scalarClosest = tMax;
+            uint32_t scalarMat = 0;
+            glm::vec3 scalarNormal{0.0f};
+            for (const AcousticTriangle& tri : tris) {
+                float t = 0.0f, u = 0.0f, v = 0.0f;
+                if (IntersectTriangle(ray, tri, tMin, scalarClosest, t, u, v)) {
+                    scalarAny = true;
+                    scalarClosest = t;
+                    scalarMat = tri.materialId;
+                    scalarNormal = (glm::dot(ray.direction, tri.normal) < 0.0f) ? tri.normal : -tri.normal;
+                }
+            }
+
+            const AcousticHit hit = bvh.Intersect(ray, tMin, tMax);
+            const bool anyHit = bvh.IntersectAny(ray, tMin, tMax);
+            const AcousticHit binHit = bvh.IntersectBinary(ray, tMin, tMax);
+            const bool binAnyHit = bvh.IntersectAnyBinary(ray, tMin, tMax);
+            if (hit.HasHit() != scalarAny || anyHit != scalarAny ||
+                binHit.HasHit() != scalarAny || binAnyHit != scalarAny) {
+                allMatch = false;
+                break;
+            }
+            if (scalarAny) {
+                if (std::abs(hit.distance - scalarClosest) > 1e-4f ||
+                    std::abs(binHit.distance - scalarClosest) > 1e-4f ||
+                    hit.materialId != scalarMat ||
+                    binHit.materialId != scalarMat ||
+                    glm::length(hit.normal - scalarNormal) > 1e-4f ||
+                    glm::length(hit.point - ray.PointAt(scalarClosest)) > 1e-4f) {
+                    allMatch = false;
+                    break;
+                }
+            }
+        }
+        Expect(allMatch, label);
+    };
+
+    // Leaf sizes 1..8 and 12 (coincident centroids force multi-packet leaf > 4 triangles).
+    for (int count : {1, 2, 3, 4, 5, 6, 7, 8, 12}) {
+        std::vector<AcousticTriangle> tris;
+        tris.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) {
+            const float z = 1.0f + 0.5f * static_cast<float>(i);
+            if (count >= 4 && i == count - 1) {
+                // Include a degenerate zero-area triangle inside the leaf to verify |det| >= eps filtering.
+                tris.emplace_back(glm::vec3{0.0f, 0.0f, z}, glm::vec3{0.0f, 0.0f, z}, glm::vec3{0.0f, 0.0f, z}, 99u);
+            } else if (count == 12) {
+                // Distinct tilted planes with identical centroid (1/3, 0, 2.0) force a single 12-tri leaf
+                // without coplanar distance ties.
+                const float d = 0.05f * static_cast<float>(i);
+                tris.emplace_back(glm::vec3{-1.0f, -1.0f, 2.0f - d},
+                                  glm::vec3{2.0f, -1.0f, 2.0f - d},
+                                  glm::vec3{0.0f, 2.0f, 2.0f + 2.0f * d},
+                                  static_cast<uint32_t>(i + 1));
+            } else {
+                tris.emplace_back(glm::vec3{-1.0f, -1.0f, z}, glm::vec3{2.0f, -1.0f, z}, glm::vec3{0.0f, 2.0f, z},
+                                  static_cast<uint32_t>(i + 1));
+            }
+        }
+
+        std::vector<AcousticRay> rays;
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f});   // front hit
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 20.0f}, glm::vec3{0.0f, 0.0f, -1.0f}); // back-face hit
+        rays.emplace_back(glm::vec3{0.0f, 0.0f, 1.0f}, glm::vec3{1.0f, 0.0f, 0.0f});   // parallel (det == 0)
+        rays.emplace_back(glm::vec3{5.0f, 5.0f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f});   // miss outside AABB
+        rays.emplace_back(glm::vec3{-0.5f, -0.5f, 0.0f}, glm::vec3{0.0f, 0.0f, 1.0f}); // near corner
+        verifyAgainstScalar(tris, rays, 0.001f, 100.0f,
+                            "BVH TrianglePacket4 matches scalar for leaf count " + std::to_string(count));
+    }
+
+    // Shoebox room + interior baffle tested with 500 multi-directional rays.
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    AcousticSceneGeometry scene;
+    scene.AddShoeboxRoom({10.0f, 4.0f, 8.0f},
+                         materials.GetMaterialId("Carpet"),
+                         materials.GetMaterialId("Plasterboard"),
+                         materials.GetMaterialId("Concrete"),
+                         {0.0f, 2.0f, 0.0f});
+    scene.AddQuad({-1.5f, 0.2f, 0.5f}, {1.5f, 0.2f, 0.5f}, {1.5f, 2.8f, 0.5f}, {-1.5f, 2.8f, 0.5f},
+                  materials.GetMaterialId("WoodPanels"));
+    scene.Finalize();
+
+    std::vector<AcousticRay> omniRays;
+    omniRays.reserve(500);
+    const float golden = 1.0f + std::sqrt(5.0f);
+    for (int i = 0; i < 500; ++i) {
+        const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / 500.0f;
+        const float sinT = std::sqrt(std::max(0.0f, 1.0f - z * z));
+        const float phi = 3.14159265f * golden * static_cast<float>(i);
+        const glm::vec3 dir{sinT * std::cos(phi), sinT * std::sin(phi), z};
+        const glm::vec3 origin{0.3f * std::sin(phi), 1.7f + 0.4f * z, -0.8f};
+        omniRays.emplace_back(origin, dir);
+    }
+    verifyAgainstScalar(scene.GetTriangles(), omniRays, 0.001f, 1000.0f,
+                        "BVH TrianglePacket4 matches scalar across 500 omni rays in baffled room");
+}
+
+void TestBvh4DeepTreeParity() {
+    Expect(sizeof(BVH4Node) == 128 && alignof(BVH4Node) == 32,
+           "BVH4Node is 128 bytes and 32-byte aligned");
+
+    // Build a multi-level tessellated room + interior grid (800+ triangles) to exercise deep BVH4 collapse.
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    const uint32_t wallMat = materials.GetMaterialId("Concrete");
+    const uint32_t baffleMat = materials.GetMaterialId("WoodPanels");
+
+    AcousticSceneGeometry geom;
+    geom.AddShoeboxRoom({12.0f, 5.0f, 10.0f}, wallMat, wallMat, wallMat, {0.0f, 2.5f, 0.0f});
+    constexpr int kGrid = 18; // 18 * 18 * 2 = 648 interior baffle triangles
+    for (int iy = 0; iy < kGrid; ++iy) {
+        for (int ix = 0; ix < kGrid; ++ix) {
+            const float x0 = -3.0f + 6.0f * static_cast<float>(ix) / static_cast<float>(kGrid);
+            const float x1 = -3.0f + 6.0f * static_cast<float>(ix + 1) / static_cast<float>(kGrid);
+            const float y0 = 0.5f + 3.5f * static_cast<float>(iy) / static_cast<float>(kGrid);
+            const float y1 = 0.5f + 3.5f * static_cast<float>(iy + 1) / static_cast<float>(kGrid);
+            const float z0 = 0.25f * std::sin(x0 + y0);
+            const float z1 = 0.25f * std::sin(x1 + y1);
+            geom.AddQuad({x0, y0, z0}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z0}, baffleMat);
+        }
+    }
+    geom.Finalize();
+
+    BVH bvh;
+    bvh.Build(geom);
+    Expect(bvh.GetBVH4NodeCount() > 1 && bvh.GetBVH4NodeCount() < bvh.GetNodeCount(),
+           "BVH4 collapses binary BVH into fewer wide nodes");
+
+    bool parityOk = true;
+    const float golden = 1.0f + std::sqrt(5.0f);
+    for (int i = 0; i < 1000; ++i) {
+        const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / 1000.0f;
+        const float sinT = std::sqrt(std::max(0.0f, 1.0f - z * z));
+        const float phi = 3.14159265f * golden * static_cast<float>(i);
+        const glm::vec3 dir{sinT * std::cos(phi), sinT * std::sin(phi), z};
+        const glm::vec3 origin{0.5f * std::cos(phi), 2.2f + 0.3f * z, -2.0f};
+        const AcousticRay ray(origin, dir);
+
+        const AcousticHit h4 = bvh.Intersect(ray, 0.001f, 50.0f);
+        const AcousticHit hb = bvh.IntersectBinary(ray, 0.001f, 50.0f);
+        const bool a4 = bvh.IntersectAny(ray, 0.001f, 3.0f);
+        const bool ab = bvh.IntersectAnyBinary(ray, 0.001f, 3.0f);
+
+        if (h4.HasHit() != hb.HasHit() || a4 != ab) {
+            parityOk = false;
+            break;
+        }
+        if (h4.HasHit() && (std::abs(h4.distance - hb.distance) > 1e-4f ||
+                            h4.triangleIndex != hb.triangleIndex ||
+                            h4.materialId != hb.materialId)) {
+            parityOk = false;
+            break;
+        }
+    }
+    Expect(parityOk, "BVH4 Intersect and IntersectAny match binary BVH across 1000 rays on 660-triangle scene");
+}
+
 } // namespace
 
 int main() {
@@ -748,6 +1685,14 @@ int main() {
     std::filesystem::create_directories(directory);
     TestWavRoundTrip(directory);
     TestSyntheticDemo(directory);
+    TestCpuCapabilities();
+    TestSimdMathAndExp();
+    TestOctaveBandsSimdAndAtDistance();
+    TestEchogramMergeAndTraceStats();
+    TestBvhTrianglePacket4Parity();
+    TestBvh4DeepTreeParity();
+    TestSimdRngAndAvx2RayBatch();
+    TestAvx2RayRegeneration();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

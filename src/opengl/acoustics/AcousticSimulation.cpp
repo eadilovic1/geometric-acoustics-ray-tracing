@@ -1,4 +1,6 @@
 #include "acoustics/AcousticSimulation.h"
+#include "acoustics/SimdMath.h"
+#include "acoustics/SimdRng.h"
 #include "core/Camera.h"
 #include "scene/LightEnvironment.h"
 #include "acoustics/DirectSound.h"
@@ -50,23 +52,37 @@ glm::vec3 SampleFibonacciSphere(uint32_t i, uint32_t N) {
     return glm::vec3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), z);
 }
 
+glm::vec3 SampleFibonacciSphereAccurate(uint32_t i, uint32_t N) {
+    constexpr double kGoldenRatioHalf = 1.6180339887498948482045868343656;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
+    const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / static_cast<float>(N);
+    const float sinTheta = std::sqrt(std::max(0.0f, 1.0f - z * z));
+    double turns = static_cast<double>(i) * kGoldenRatioHalf;
+    turns -= std::floor(turns);
+    const float phi = static_cast<float>(turns * kTwoPi);
+    return glm::vec3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), z);
+}
+
 /// Usmjerena konusna emisija za SpotLight sa kardioidnim / glatkim opadanjem.
 /// Zrake se emituju unutar konusa [0, outerAngle], a intenzitet glatko opada između innerAngle i outerAngle.
-glm::vec3 SampleSpotCone(
+template <typename NextFloatFn>
+glm::vec3 SampleSpotConeWithRng(
     const Source& s,
-    std::mt19937& rng,
+    NextFloatFn&& nextFloat,
     float& outFalloffFactor
 ) {
     const glm::vec3 axis = SafeUnit(s.direction, {0, -1, 0});
     glm::vec3 t, b;
     Basis(axis, t, b);
 
-    const float outerRad = glm::radians(std::clamp(s.coneOuterAngleDeg, 0.1f, 180.0f));
-    const float innerRad = glm::radians(std::clamp(s.coneInnerAngleDeg, 0.0f, s.coneOuterAngleDeg));
+    const float outerDeg = std::clamp(s.coneOuterAngleDeg, 0.1f, 180.0f);
+    const float innerDeg = std::clamp(s.coneInnerAngleDeg, 0.0f, outerDeg);
+    const float outerRad = glm::radians(outerDeg);
+    const float innerRad = glm::radians(innerDeg);
 
     const float cosOuter = std::cos(outerRad);
-    const float xi1 = Rand(rng);
-    const float xi2 = Rand(rng);
+    const float xi1 = nextFloat();
+    const float xi2 = nextFloat();
 
     // Uniformno uzorkovanje prostornog ugla unutar konusa
     const float z = cosOuter + (1.0f - cosOuter) * xi1;
@@ -104,9 +120,12 @@ void SampleParallelRay(
     Basis(outDirection, t, b);
 
     // Vogel / Fibonacci raspodjela tačaka po disku aperture
-    const float kGoldenRatio = 1.0f + std::sqrt(5.0f);
+    constexpr double kGoldenRatioHalf = 1.6180339887498948482045868343656;
+    constexpr double kTwoPi = 6.283185307179586476925286766559;
     const float r = s.emitterRadius * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(N));
-    const float phi = glm::pi<float>() * kGoldenRatio * static_cast<float>(i);
+    double turns = static_cast<double>(i) * kGoldenRatioHalf;
+    turns -= std::floor(turns);
+    const float phi = static_cast<float>(turns * kTwoPi);
 
     outOrigin = s.position + t * (r * std::cos(phi)) + b * (r * std::sin(phi));
 }
@@ -117,12 +136,9 @@ void SampleParallelRay(
 
 /// Kosinusno ponderisano uzorkovanje polusfere prema Lambertovom kosinusnom zakonu.
 /// Vjerovatnoća smjera je proporcionalna sa cos(theta) (odjeljak 6.3 i stavka 3.3).
-glm::vec3 SampleCosineHemisphere(const glm::vec3& normal, std::mt19937& rng) {
+glm::vec3 SampleCosineHemisphere(const glm::vec3& normal, float xi1, float xi2) {
     glm::vec3 t, b;
     Basis(normal, t, b);
-
-    const float xi1 = Rand(rng);
-    const float xi2 = Rand(rng);
 
     // Lambertov kosinusni zakon: z = cos(theta) = sqrt(xi1)
     const float r = std::sqrt(xi1);
@@ -130,6 +146,12 @@ glm::vec3 SampleCosineHemisphere(const glm::vec3& normal, std::mt19937& rng) {
     const float z = std::sqrt(std::max(0.0f, 1.0f - xi1));
 
     return SafeUnit(t * (r * std::cos(phi)) + b * (r * std::sin(phi)) + normal * z);
+}
+
+glm::vec3 SampleCosineHemisphere(const glm::vec3& normal, std::mt19937& rng) {
+    const float xi1 = Rand(rng);
+    const float xi2 = Rand(rng);
+    return SampleCosineHemisphere(normal, xi1, xi2);
 }
 
 // ===========================================================================
@@ -153,7 +175,7 @@ OctaveBands AtDistance(
 
 /// Najveća energija među frekvencijskim opsezima
 float MaxEnergy(const OctaveBands& e) {
-    return *std::max_element(e.values.begin(), e.values.end());
+    return *std::max_element(e.values.begin(), e.values.begin() + OctaveBands::Count);
 }
 
 // ===========================================================================
@@ -279,7 +301,6 @@ void CheckReceiver(
                     headNear,
                     headFar
                 ) && headNear + 1e-4f < nearT) {
-                
                 ++stats.headOcclusions;
                 // Frekvencijski zavisna apsorpcija tkiva glave (koža i kosa):
                 // Niske frekvencije prolaze (difrakcija), visoke se guše
@@ -290,7 +311,7 @@ void CheckReceiver(
         }
 
         // Energija na sredini tetive nakon prolaska kroz zrak
-        const OctaveBands arrivingEnergy = AtDistance(
+        const OctaveBands attenuated = AtDistance(
             ray.energy,
             midT,
             prep.clampedAir
@@ -299,7 +320,7 @@ void CheckReceiver(
         // Fizikalna gustina energije prema teoretskoj osnovi:
         // Delta E_b = (E_b * l) / (c * Vd)
         const float depositScale = chord / prep.depositDenominator;
-        const OctaveBands depositedEnergy = arrivingEnergy * depositScale;
+        const OctaveBands depositedEnergy = attenuated * depositScale;
 
         // Vremenski interval boravka unutar sfere uha: [tStart, tEnd]
         const float tStart = (ray.distanceTraveled + nearT) / prep.speedOfSound;
@@ -310,7 +331,132 @@ void CheckReceiver(
     }
 }
 
+
+// SSE2 worker attenuation. Serial AtDistance stays on std::exp.
+// This helper is local to this translation unit so its body cannot collide
+// with the scalar AttenuateAtDistance definition.
+OctaveBands AttenuateSse2(
+    const OctaveBands& energy,
+    float dist,
+    const OctaveBands& air
+) {
+    OctaveBands res;
+    const float d = std::max(0.0f, dist);
+#if ACOUSTICS_HAS_SSE2
+    using acoustics::simd::Float4;
+    using acoustics::simd::Int4;
+    const Float4 negD = Float4::Set1(-d);
+    const Float4 zero = Float4::Zero();
+    const Float4 mLo = Float4::Max(zero, Float4::Load(air.values.data()));
+    const Float4 mHi = Float4::Max(zero, Float4::Load(air.values.data() + 4));
+    const Float4 attenLo = acoustics::simd::Exp4(mLo * negD);
+    const Float4 attenHi = acoustics::simd::Exp4(mHi * negD);
+    const Float4 hiMask = acoustics::simd::BitCastToFloat(Int4::Set(-1, -1, -1, 0));
+    (Float4::Load(energy.values.data()) * attenLo).Store(res.values.data());
+    ((Float4::Load(energy.values.data() + 4) * attenHi) & hiMask).Store(res.values.data() + 4);
+#else
+    for (size_t i = 0; i < OctaveBands::Count; ++i) {
+        res.values[i] = energy.values[i] * std::exp(-std::max(0.0f, air.values[i]) * d);
+    }
+    res.values[7] = 0.0f;
+#endif
+    return res;
+}
+
+void CheckReceiver(
+    const AcousticRay& ray,
+    float segmentLength,
+    const detail::ReceiverCache& cache,
+    const Settings& settings,
+    Echogram& out,
+    TraceStats& stats
+) {
+    for (int side = 0; side < 2; ++side) {
+        const bool isLeft = (side == 0);
+        const glm::vec3& ear = isLeft ? cache.leftEar : cache.rightEar;
+
+        float nearT = 0.0f;
+        float farT  = 0.0f;
+
+        if (!IntersectSphere(
+                ray,
+                ear,
+                cache.earRadius,
+                0.0f,
+                segmentLength,
+                nearT,
+                farT
+            )) {
+            continue;
+        }
+
+        const float chord = farT - nearT;
+        if (chord <= 1e-7f) {
+            continue;
+        }
+
+        ++stats.earHits;
+        if (isLeft) {
+            ++stats.leftEarHits;
+        } else {
+            ++stats.rightEarHits;
+        }
+
+        const float midT = (nearT + farT) * 0.5f;
+
+        bool occluded = false;
+        if (cache.headShadow) {
+            float headNear = 0.0f;
+            float headFar  = 0.0f;
+
+            if (IntersectSphere(
+                    ray,
+                    cache.headCenter,
+                    cache.headRadius,
+                    0.0f,
+                    segmentLength,
+                    headNear,
+                    headFar
+                ) && headNear + 1e-4f < nearT) {
+                ++stats.headOcclusions;
+                occluded = true;
+            }
+        }
+
+        const OctaveBands attenuated = AttenuateSse2(ray.energy, midT, settings.airAbsorption);
+        const OctaveBands arrivingEnergy = occluded ? (attenuated * cache.headTransmittance) : attenuated;
+        const float depositScale = chord * cache.invSpeedVd;
+        const OctaveBands depositedEnergy = arrivingEnergy * depositScale;
+        const float tStart = (ray.distanceTraveled + nearT) * cache.invSpeedOfSound;
+        const float tEnd   = (ray.distanceTraveled + farT)  * cache.invSpeedOfSound;
+
+        out.DepositChordSpan(isLeft, tStart, tEnd, depositedEnergy);
+    }
+}
+
 } // anonymous namespace
+
+namespace detail {
+
+ReceiverCache BuildReceiverCache(const Receiver& receiver, const Settings& settings) {
+    ReceiverCache cache;
+    cache.leftEar = receiver.LeftEar();
+    cache.rightEar = receiver.RightEar();
+    cache.headCenter = receiver.headCenter;
+    cache.earRadius = receiver.earRadius;
+    cache.earRadiusSq = receiver.earRadius * receiver.earRadius;
+    cache.headRadius = receiver.headRadius;
+    cache.headRadiusSq = receiver.headRadius * receiver.headRadius;
+    cache.Vd = (4.0f / 3.0f) * glm::pi<float>()
+        * receiver.earRadius * receiver.earRadius * receiver.earRadius;
+    cache.invSpeedOfSound = 1.0f / settings.speedOfSound;
+    cache.invSpeedVd = 1.0f / (settings.speedOfSound * cache.Vd);
+    cache.headShadow = receiver.headShadow;
+    cache.headTransmittance = (OctaveBands::One() - receiver.headMaterialAbsorption).Clamped(0.0f, 1.0f);
+    return cache;
+}
+
+} // namespace detail
 
 
 // ===========================================================================
@@ -514,6 +660,48 @@ void Echogram::DepositChordSpan(
     }
 }
 
+void Echogram::MergeFrom(const Echogram& other) {
+    if (this == &other) {
+        for (OctaveBands& bin : left) {
+            bin += bin;
+        }
+        for (OctaveBands& bin : right) {
+            bin += bin;
+        }
+        return;
+    }
+
+    if (left.size() != other.left.size() || right.size() != other.right.size() ||
+        std::abs(sampleRate - other.sampleRate) > 1e-3f) {
+        throw std::invalid_argument("Echogram dimensions or sample rate mismatch in MergeFrom");
+    }
+
+    if (CpuSupportsAvx2AndFma()) {
+        if (!left.empty()) {
+            simd::AddAlignedFloat8ArraysAvx2(
+                left.front().values.data(),
+                other.left.front().values.data(),
+                left.size()
+            );
+        }
+        if (!right.empty()) {
+            simd::AddAlignedFloat8ArraysAvx2(
+                right.front().values.data(),
+                other.right.front().values.data(),
+                right.size()
+            );
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < left.size(); ++i) {
+        left[i] += other.left[i];
+    }
+    for (size_t i = 0; i < right.size(); ++i) {
+        right[i] += other.right[i];
+    }
+}
+
 
 void Settings::SetAirConditions(const AirConditions& air) {
     const AirConditions defaults;
@@ -557,8 +745,145 @@ void Settings::SetAirConditions(const AirConditions& air) {
 }
 
 // ===========================================================================
-// DIO 3 - GLAVNI ALGORITAM SIMULACIJE (Simulator::Run)
+// DIO 3 - GLAVNI ALGORITAM SIMULACIJE (Simulator::Run + TraceRayRangeSse2)
 // ===========================================================================
+
+void TraceRayRangeSse2(
+    uint32_t sourceIndex,
+    uint32_t beginRay,
+    uint32_t endRay,
+    const Source& source,
+    const Receiver& receiver,
+    const BVH& bvh,
+    const AcousticMaterialLibrary& materials,
+    const Settings& cfg,
+    Echogram& outEchogram,
+    TraceStats& outStats,
+    std::vector<RayDebugSegment>* outDebugSegments
+) {
+    simd::ScopedDenormalsOff denormGuard;
+
+    if (beginRay >= endRay || cfg.raysPerSource == 0u) {
+        return;
+    }
+
+    const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
+    const float initialMaxEnergy = MaxEnergy(rayInitialEnergy);
+    if (initialMaxEnergy <= 0.0f) {
+        return;
+    }
+
+    const detail::ReceiverCache receiverCache = detail::BuildReceiverCache(receiver, cfg);
+    const float rrThreshold = initialMaxEnergy * cfg.minEnergyFraction;
+    const float rrSurviveScale = (cfg.russianRouletteProb < 1.0f)
+        ? (1.0f / (1.0f - cfg.russianRouletteProb))
+        : 0.0f;
+    const bool hasAirAbsorption = cfg.airAbsorption.MaxEnergy() > 0.0f;
+    const bool skipDirectOnBounce0 = cfg.enableDirectSound && (source.pattern == Source::Pattern::Omni);
+
+    for (uint32_t i = beginRay; i < endRay; ++i) {
+        const bool capturePath = outDebugSegments && detail::ShouldCaptureDebugRay(i, cfg.raysPerSource);
+        ++outStats.emitted;
+
+        simd::SimdRngScalar rng;
+        rng.Seed(cfg.randomSeed, sourceIndex, i);
+
+        glm::vec3 rayOrigin = source.position;
+        glm::vec3 rayDirection{0.0f, 0.0f, -1.0f};
+        OctaveBands rayEnergy = rayInitialEnergy;
+
+        if (source.pattern == Source::Pattern::Omni) {
+            rayDirection = SampleFibonacciSphereAccurate(i, cfg.raysPerSource);
+        } else if (source.pattern == Source::Pattern::Cone) {
+            float falloff = 1.0f;
+            rayDirection = SampleSpotConeWithRng(source, [&]() { return rng.NextFloat(); }, falloff);
+            rayEnergy = rayEnergy * falloff;
+        } else if (source.pattern == Source::Pattern::Parallel) {
+            SampleParallelRay(source, i, cfg.raysPerSource, rayOrigin, rayDirection);
+        }
+
+        AcousticRay ray(rayOrigin, rayDirection, rayEnergy);
+
+        for (;;) {
+            if (ray.bounceCount > cfg.maxBounces) {
+                break;
+            }
+
+            const float remainingDistance = cfg.speedOfSound * cfg.maxDuration - ray.distanceTraveled;
+            if (remainingDistance <= 0.0f) {
+                break;
+            }
+
+            const float maxT = std::min(remainingDistance, cfg.maxSegmentDistance);
+            float hitDistance = maxT;
+            glm::vec3 hitNormal{0.0f};
+            uint32_t hitMaterialId = 0;
+            const bool hasHit = bvh.IntersectBVH4(
+                ray.origin, ray.direction, ray.invDirection,
+                cfg.rayOffset, maxT, hitDistance, hitNormal, hitMaterialId
+            );
+            const float segment = hasHit ? hitDistance : maxT;
+
+            if (capturePath) {
+                outDebugSegments->push_back({ray.origin, ray.PointAt(segment), ray.bounceCount});
+            }
+
+            ++outStats.segments;
+
+            if (!skipDirectOnBounce0 || ray.bounceCount > 0) {
+                CheckReceiver(ray, segment, receiverCache, cfg, outEchogram, outStats);
+            }
+
+            ray.Advance(segment);
+            if (hasAirAbsorption) {
+                ray.energy = AttenuateSse2(ray.energy, segment, cfg.airAbsorption);
+            }
+
+            if (!hasHit) {
+                ++outStats.escaped;
+                break;
+            }
+
+            ++outStats.surfaceHits;
+
+            if (ray.bounceCount >= cfg.maxBounces) {
+                break;
+            }
+
+            // Draw fixed 4 random values per bounce to match SimdRng8 stream parity.
+            const float xiScatter = rng.NextFloat();
+            const float xi1 = rng.NextFloat();
+            const float xi2 = rng.NextFloat();
+            const float xiRR = rng.NextFloat();
+
+            const AcousticMaterial& material = materials.GetMaterial(hitMaterialId);
+            ray.energy *= material.ReflectedEnergy();
+
+            const glm::vec3 normal = SafeUnit(
+                glm::dot(hitNormal, ray.direction) < 0.0f ? hitNormal : -hitNormal,
+                {0.0f, 1.0f, 0.0f}
+            );
+            const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
+            const bool isDiffuse = xiScatter < std::clamp(material.scattering, 0.0f, 1.0f);
+            const glm::vec3 nextDirection = isDiffuse
+                ? SampleCosineHemisphere(normal, xi1, xi2)
+                : specularDir;
+
+            const float currentMax = MaxEnergy(ray.energy);
+            if (currentMax < rrThreshold) {
+                if (xiRR < cfg.russianRouletteProb) {
+                    ++outStats.russianRouletteKills;
+                    break;
+                }
+                ray.energy *= rrSurviveScale;
+            }
+
+            ray.origin += normal * cfg.rayOffset;
+            ray.SetDirection(nextDirection);
+            ++ray.bounceCount;
+        }
+    }
+}
 
 TraceStats Simulator::Run(
     const std::vector<Source>& sources,
@@ -576,10 +901,44 @@ TraceStats Simulator::Run(
     }
 
     echogram.Clear();
+    if (debugSegments) {
+        debugSegments->clear();
+    }
+
+    const ExecutionBackend activeBackend = ResolveExecutionBackend(cfg.backend);
+    TraceStats stats;
+
+    if (activeBackend != ExecutionBackend::Serial) {
+        for (uint32_t sourceIdx = 0; sourceIdx < static_cast<uint32_t>(sources.size()); ++sourceIdx) {
+            const Source& source = sources[sourceIdx];
+            const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
+            if (MaxEnergy(rayInitialEnergy) <= 0.0f) {
+                continue;
+            }
+
+            if (cfg.enableDirectSound) {
+                DepositDirectSound(source, receiver, bvh_, cfg, echogram);
+            }
+
+            if (activeBackend == ExecutionBackend::Avx2) {
+                TraceRayRangeAvx2(
+                    sourceIdx, 0u, cfg.raysPerSource,
+                    source, receiver, bvh_, materials_, cfg,
+                    echogram, stats, debugSegments
+                );
+            } else {
+                TraceRayRangeSse2(
+                    sourceIdx, 0u, cfg.raysPerSource,
+                    source, receiver, bvh_, materials_, cfg,
+                    echogram, stats, debugSegments
+                );
+            }
+        }
+        return stats;
+    }
 
     uint64_t totalRays = 0;
     if (debugSegments) {
-        debugSegments->clear();
         const auto emittingSources = std::count_if(sources.begin(), sources.end(), [&](const Source& source) {
             return !(MaxEnergy(source.power / static_cast<float>(cfg.raysPerSource)) <= 0.0f);
         });
@@ -589,7 +948,6 @@ TraceStats Simulator::Run(
     uint64_t capturedPaths = 0;
     uint64_t nextDebugRay = 0;
 
-    TraceStats stats;
     std::mt19937 rng(cfg.randomSeed);
     const SimulationPrep prep = PrepareSimulation(receiver, cfg, materials_);
 
@@ -603,16 +961,16 @@ TraceStats Simulator::Run(
             continue; // Ugašen ili izvor nulte snage
         }
         // Deterministicki direktni zvuk za oba uha.
-// Poziva se samo jednom po izvoru, a ne jednom po zraci.
-if (cfg.enableDirectSound) {
-    DepositDirectSound(
-        source,
-        receiver,
-        bvh_,
-        cfg,
-        echogram
-    );
-}
+        // Poziva se samo jednom po izvoru, a ne jednom po zraci.
+        if (cfg.enableDirectSound) {
+            DepositDirectSound(
+                source,
+                receiver,
+                bvh_,
+                cfg,
+                echogram
+            );
+        }
 
         for (uint32_t i = 0; i < cfg.raysPerSource; ++i) {
             const bool capturePath = capturedPaths < debugPathCount && stats.emitted == nextDebugRay;
@@ -633,7 +991,7 @@ if (cfg.enableDirectSound) {
             } else if (source.pattern == Source::Pattern::Cone) {
                 // Spot konus sa kardioidnim opadanjem ka rubu
                 float falloff = 1.0f;
-                rayDirection = SampleSpotCone(source, rng, falloff);
+                rayDirection = SampleSpotConeWithRng(source, [&]() { return Rand(rng); }, falloff);
                 rayEnergy = rayEnergy * falloff;
             } else if (source.pattern == Source::Pattern::Parallel) {
                 // Ravni talas: paralelne zrake sa diska aperture
