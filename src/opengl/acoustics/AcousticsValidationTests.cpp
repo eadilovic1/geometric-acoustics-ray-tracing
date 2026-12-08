@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -72,7 +74,7 @@ std::optional<ReverberationSample> MeasureReverberation(
     return ReverberationSample{mean, standardDeviation};
 }
 
-bool TestShoeboxReverberation() {
+bool TestShoeboxReverberation(acoustics::ExecutionBackend backend) {
     constexpr uint32_t lowRayCount = 32'000;
     constexpr uint32_t highRayCount = 128'000;
 
@@ -101,6 +103,7 @@ bool TestShoeboxReverberation() {
     const std::vector sources{source};
     acoustics::Settings settings;
     settings.airAbsorption = OctaveBands::Zero(); // The references model surface losses only.
+    settings.backend = backend;
 
     const auto low = MeasureReverberation(simulator, sources, listener, settings, lowRayCount, kBand1kHz);
     const auto high = MeasureReverberation(simulator, sources, listener, settings, highRayCount, kBand1kHz);
@@ -119,7 +122,7 @@ bool TestShoeboxReverberation() {
     return inRange && converged;
 }
 
-bool TestDeterministicDirectSound() {
+bool TestDeterministicDirectSound(acoustics::ExecutionBackend backend) {
     using namespace acoustics;
 
     AcousticMaterialLibrary materials;
@@ -143,6 +146,7 @@ bool TestDeterministicDirectSound() {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
+    settings.backend = backend;
 
     Echogram echogram(settings.maxDuration);
 
@@ -207,7 +211,7 @@ bool MatchesDirectArrival(const std::vector<OctaveBands>& bins, const DirectArri
            std::abs(arrival.centerSample - expectedSample) <= 1.0 &&
            bins[expectedBin][kBand1kHz] >= 0.98f * arrival.peakEnergy;
 }
-bool TestDirectSoundFinalValidation() {
+bool TestDirectSoundFinalValidation(acoustics::ExecutionBackend backend) {
     using namespace acoustics;
 
     AcousticMaterialLibrary materials;
@@ -231,6 +235,7 @@ bool TestDirectSoundFinalValidation() {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
+    settings.backend = backend;
 
     Echogram direct(settings.maxDuration);
     simulator.Run({source}, listener, direct, settings);
@@ -448,7 +453,7 @@ bool TestLateralSources(const acoustics::Simulator& simulator, acoustics::Receiv
     return sideItd && mirrored && mirroredAudio && ild;
 }
 
-bool TestDirectSound() {
+bool TestDirectSound(acoustics::ExecutionBackend backend) {
     const auto& materials = AcousticMaterialLibrary::Instance();
     const auto wall = materials.GetMaterialId("Uniform02");
     AcousticSceneGeometry room;
@@ -463,6 +468,7 @@ bool TestDirectSound() {
     settings.maxDuration = 0.05f;
     settings.maxBounces = 0;
     settings.airAbsorption = OctaveBands::Zero();
+    settings.backend = backend;
 
     const bool frontal = TestFrontalSource(simulator, listener, settings);
     const bool lateral = TestLateralSources(simulator, listener, settings);
@@ -511,7 +517,7 @@ bool CheckComplexIntersections(const BVH& bvh, const AcousticSceneGeometry& geom
     return hitCount > 0 && missCount > 0;
 }
 
-bool TestComplexGeometry() {
+bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
     constexpr char modelPath[] = PRS_ASSET_DIR "/models/gltf/dragon_gate_inn_with_neon/scene.gltf";
     Assimp::Importer importer;
     const aiScene* model = importer.ReadFile(modelPath, aiProcess_Triangulate | aiProcess_PreTransformVertices);
@@ -551,6 +557,7 @@ bool TestComplexGeometry() {
     source.position = listener.headCenter + glm::vec3(0.0f, 0.0f, 0.5f);
     acoustics::Settings settings;
     settings.maxDuration = 0.3f;
+    settings.backend = backend;
     acoustics::Echogram echogram(settings.maxDuration);
     const auto stats = simulator.Run({source}, listener, echogram, settings);
     const auto hasValidEnergy = [](const std::vector<OctaveBands>& bins) {
@@ -805,7 +812,7 @@ bool TestReverberantDistance(const acoustics::Receiver& listener,
            Report(notFreeField, "B total energy does not fall by a free-field 6 dB");
 }
 
-bool TestSingleBounceAbsorption() {
+bool TestSingleBounceAbsorption(acoustics::ExecutionBackend backend) {
     AcousticMaterialLibrary materials;
     const auto hard = materials.RegisterMaterial(
         AcousticMaterial("HardMirror", OctaveBands(0.0f), 0.0f));
@@ -832,6 +839,7 @@ bool TestSingleBounceAbsorption() {
     settings.raysPerSource = 200'000;
     settings.airAbsorption = OctaveBands::Zero();
     settings.randomSeed = 42;
+    settings.backend = backend;
 
     const auto hardEcho = Trace(hardSim, listener, 2.0f, settings, 1.0f);
     const auto halfEcho = Trace(halfSim, listener, 2.0f, settings, 1.0f);
@@ -951,7 +959,7 @@ bool TestPlayback(const acoustics::Echogram& nearDirect, const acoustics::Echogr
            Report(wav, "D WAV round-trip keeps the quarter-energy peak ratio");
 }
 
-bool TestLoudness() {
+bool TestLoudness(acoustics::ExecutionBackend backend) {
     const auto& materials = AcousticMaterialLibrary::Instance();
     const auto wall = materials.GetMaterialId("Uniform02");
     AcousticSceneGeometry room;
@@ -969,6 +977,7 @@ bool TestLoudness() {
     sceneSettings.maxBounces = 50;
     sceneSettings.maxDuration = 2.0f;
     sceneSettings.randomSeed = 42;
+    sceneSettings.backend = backend;
     sceneSettings.SetAirConditions({});
     std::cout << "\nBaseline before the playback change, shoebox Uniform02, power 3, "
               << "50000 rays, seed 42, head shadow, air 20 C / 50 %\n";
@@ -996,6 +1005,7 @@ bool TestLoudness() {
     directSettings.raysPerSource = 4'000'000;
     directSettings.airAbsorption = OctaveBands::Zero();
     directSettings.randomSeed = 42;
+    directSettings.backend = backend;
     acoustics::TraceStats nearDirectStats;
     acoustics::TraceStats farDirectStats;
     const auto nearDirect = Trace(simulator, listener, 2.0f, directSettings, 1.0f, &nearDirectStats);
@@ -1009,6 +1019,7 @@ bool TestLoudness() {
     roomSettings.maxDuration = 2.0f;
     roomSettings.airAbsorption = OctaveBands::Zero();
     roomSettings.randomSeed = 42;
+    roomSettings.backend = backend;
     const auto nearRoom = Trace(simulator, listener, 2.0f, roomSettings, 1.0f);
     const auto farRoom = Trace(simulator, listener, 4.0f, roomSettings, 1.0f);
     const bool reverberant = TestReverberantDistance(listener, nearRoom, farRoom, roomSettings);
@@ -1016,7 +1027,7 @@ bool TestLoudness() {
     return direct && reverberant && playback;
 }
 
-bool TestDirectSoundObstacle() {
+bool TestDirectSoundObstacle(acoustics::ExecutionBackend backend) {
     using namespace acoustics;
 
     AcousticMaterialLibrary materials;
@@ -1035,6 +1046,7 @@ bool TestDirectSoundObstacle() {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
+    settings.backend = backend;
 
     // Slucaj 1: nema prepreke.
     AcousticSceneGeometry emptyScene;
@@ -1101,33 +1113,164 @@ bool TestDirectSoundObstacle() {
     );
 }
 
+bool TestSimdPhysicalParity() {
+    std::cout << "\n--- Phase 6 Cross-Backend Physical Parity (Serial vs SSE2 vs AVX2) ---\n";
+
+    // 1. Binaural ITD/ILD lateral & frontal checks on SSE2 (and AVX2 when supported).
+    bool directSseOk = TestDirectSound(acoustics::ExecutionBackend::Sse2);
+    bool directAvxOk = true;
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        directAvxOk = TestDirectSound(acoustics::ExecutionBackend::Avx2);
+    }
+
+    // 2. Reverberant 1M-ray energy + RT60 comparison against Eyring/Sabine and across backends.
+    AcousticMaterialLibrary materials;
+    const auto wall = materials.RegisterMaterial({"Diffuse validation", OctaveBands(0.2f), 1.0f});
+    AcousticSceneGeometry room;
+    room.AddShoeboxRoom(kShoeboxDimensions, wall, wall, wall, kShoeboxCenter);
+    const double sabine = room.CalculateSabineRT60(kBand1kHz, materials);
+    const double eyring = room.CalculateEyringRT60(kBand1kHz, materials);
+
+    BVH bvh;
+    bvh.Build(room);
+    const acoustics::Simulator simulator(bvh, materials);
+
+    acoustics::Receiver listener;
+    listener.headCenter = kListenerPosition;
+    listener.headShadow = true;
+
+    acoustics::Source source;
+    source.pattern = acoustics::Source::Pattern::Omni;
+    source.position = {0.0f, 1.5f, -1.5f};
+    source.power = OctaveBands(3.0f);
+
+    acoustics::Settings cfg;
+    cfg.raysPerSource = 1'000'000u;
+    cfg.maxBounces = 50u;
+    cfg.maxDuration = 2.0f;
+    cfg.randomSeed = 42u;
+    cfg.airAbsorption = OctaveBands::Zero();
+
+    struct RunResult {
+        double energy = 0.0;
+        double rt60 = 0.0;
+        bool rt60Valid = false;
+    };
+    const auto runOne = [&](acoustics::ExecutionBackend backend) {
+        auto s = cfg;
+        s.backend = backend;
+        acoustics::Echogram echo(s.maxDuration);
+        simulator.Run({source}, listener, echo, s);
+        const double totalE = SumEnergy(echo.left, 0, echo.BinCount())
+                            + SumEnergy(echo.right, 0, echo.BinCount());
+        const auto m = acoustics::RoomMetrics::Compute(echo);
+        const auto& l = m.left.bands[kBand1kHz].rt60FromT30;
+        const auto& r = m.right.bands[kBand1kHz].rt60FromT30;
+        RunResult res;
+        res.energy = totalE;
+        res.rt60Valid = l.IsValid() && r.IsValid();
+        res.rt60 = res.rt60Valid ? 0.5 * (l.value + r.value) : 0.0;
+        return res;
+    };
+
+    const RunResult rSerial = runOne(acoustics::ExecutionBackend::Serial);
+    const RunResult rSse2 = runOne(acoustics::ExecutionBackend::Sse2);
+    const double sseRt60Diff = std::abs(rSse2.rt60 - rSerial.rt60) / rSerial.rt60;
+    const double sseEnergyDiff = std::abs(rSse2.energy - rSerial.energy) / rSerial.energy;
+
+    std::cout << std::setprecision(6)
+              << "1M rays diffuse shoebox (Eyring=" << eyring << " s, Sabine=" << sabine << " s):\n"
+              << "  Serial: E=" << rSerial.energy << " RT60=" << rSerial.rt60 << " s\n"
+              << "  SSE2:   E=" << rSse2.energy << " RT60=" << rSse2.rt60
+              << " s (dE=" << (sseEnergyDiff * 100.0) << "%, dRT60=" << (sseRt60Diff * 100.0) << "%)\n";
+
+    bool rt60Ok = rSerial.rt60Valid && rSse2.rt60Valid
+        && rSse2.rt60 >= eyring && rSse2.rt60 <= sabine
+        && sseRt60Diff < 0.02;
+    bool energyOk = sseEnergyDiff < 0.05;
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        const RunResult rAvx2 = runOne(acoustics::ExecutionBackend::Avx2);
+        const double avxRt60Diff = std::abs(rAvx2.rt60 - rSerial.rt60) / rSerial.rt60;
+        const double avxEnergyDiff = std::abs(rAvx2.energy - rSerial.energy) / rSerial.energy;
+        const double avxSseEnergyDiff = std::abs(rAvx2.energy - rSse2.energy) / rSse2.energy;
+        const double avxSseRt60Diff = std::abs(rAvx2.rt60 - rSse2.rt60) / rSse2.rt60;
+
+        std::cout << "  AVX2:   E=" << rAvx2.energy << " RT60=" << rAvx2.rt60
+                  << " s (dE_serial=" << (avxEnergyDiff * 100.0) << "%, dE_sse2=" << (avxSseEnergyDiff * 100.0)
+                  << "%, dRT60_serial=" << (avxRt60Diff * 100.0) << "%)\n";
+
+        rt60Ok = rt60Ok && rAvx2.rt60Valid
+            && rAvx2.rt60 >= eyring && rAvx2.rt60 <= sabine
+            && avxRt60Diff < 0.02 && avxSseRt60Diff < 0.01;
+        energyOk = energyOk && avxEnergyDiff < 0.05 && avxSseEnergyDiff < 0.01;
+    }
+
+    return directSseOk && directAvxOk &&
+           Report(rt60Ok, "6.2 1M-ray RT60 between Eyring and Sabine and agrees across backends") &&
+           Report(energyOk, "6.2 1M-ray EchogramEnergy agrees across Serial, SSE2, and AVX2");
+}
+
+bool RunValidationSuite(acoustics::ExecutionBackend backend, const char* label) {
+    std::cout << "\n=== Validation Suite (" << label << ") ===\n";
+    const bool directSound = TestDirectSound(backend);
+    const bool complexGeometry = TestComplexGeometry(backend);
+    const bool reverberation = TestShoeboxReverberation(backend);
+    const bool loudness = TestLoudness(backend);
+    const bool absorption = TestSingleBounceAbsorption(backend);
+    const bool directSoundPassed = TestDeterministicDirectSound(backend);
+    const bool finalDirectPassed = TestDirectSoundFinalValidation(backend);
+    const bool obstaclePassed = TestDirectSoundObstacle(backend);
+
+    return directSound && complexGeometry && reverberation && loudness &&
+           absorption && directSoundPassed && finalDirectPassed && obstaclePassed;
+}
+
 } // namespace
 
 
-int main() {
+int main(int argc, char** argv) {
     std::cout << std::fixed << std::setprecision(4);
 
-    const bool directSound = TestDirectSound();
-    const bool complexGeometry = TestComplexGeometry();
-    const bool reverberation = TestShoeboxReverberation();
-    const bool loudness = TestLoudness();
-    const bool absorption = TestSingleBounceAbsorption();
+    std::string backendArg = "serial";
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--backend" && i + 1 < argc) {
+            backendArg = argv[++i];
+            std::transform(backendArg.begin(), backendArg.end(), backendArg.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+        } else {
+            std::cerr << "Usage: AcousticsValidationTests [--backend serial|sse2|avx2|auto|all]\n";
+            return 2;
+        }
+    }
 
-    const bool directSoundPassed = TestDeterministicDirectSound();
-    const bool finalDirectPassed = TestDirectSoundFinalValidation();
-    const bool obstaclePassed = TestDirectSoundObstacle();
-
-   
-const bool allPassed =
-    directSound &&
-    complexGeometry &&
-    reverberation &&
-    loudness &&
-    absorption &&
-    directSoundPassed &&
-    finalDirectPassed &&
-    obstaclePassed;
-
+    bool allPassed = true;
+    if (backendArg == "all") {
+        allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Serial, "Serial");
+        allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Sse2, "SSE2");
+        if (acoustics::CpuSupportsAvx2AndFma()) {
+            allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Avx2, "AVX2");
+        }
+        allPassed &= TestSimdPhysicalParity();
+    } else if (backendArg == "serial") {
+        allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Serial, "Serial");
+    } else if (backendArg == "sse2") {
+        allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Sse2, "SSE2");
+    } else if (backendArg == "avx2") {
+        const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
+        allPassed &= RunValidationSuite(resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "AVX2" : "SSE2");
+    } else if (backendArg == "auto") {
+        const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto);
+        const char* label = resolved == acoustics::ExecutionBackend::Avx2
+            ? "AVX2" : (resolved == acoustics::ExecutionBackend::Sse2 ? "SSE2" : "Serial");
+        allPassed &= RunValidationSuite(resolved, label);
+        allPassed &= TestSimdPhysicalParity();
+    } else {
+        std::cerr << "Unknown backend: " << backendArg << "\n";
+        return 2;
+    }
 
     std::cout << "\n====================================\n";
     std::cout << (allPassed ? "ALL TESTS PASSED" : "SOME TESTS FAILED");
