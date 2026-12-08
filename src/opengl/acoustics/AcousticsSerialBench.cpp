@@ -20,6 +20,7 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -52,7 +53,20 @@ struct Options {
     bool audio = true;
     bool repeatsExplicit = false;
     std::string variant = "serial";
+    bool openmp = false;
+    int threads = 1;
+    std::string schedule = "static";
+    bool openmpMatrix = false;
     std::optional<std::filesystem::path> csv;
+    std::optional<std::filesystem::path> summary;
+};
+
+struct VariantRun {
+    acoustics::ExecutionBackend backend = acoustics::ExecutionBackend::Serial;
+    const char* label = "serial";
+    bool openmp = false;
+    int threads = 1;
+    acoustics::WorkSchedule schedule = acoustics::WorkSchedule::Static;
 };
 
 struct Moments {
@@ -91,7 +105,12 @@ void PrintUsage() {
         << "                 " << kProfileTargetSec << " s, trace repeats increase up to\n"
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
-        << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n";
+        << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n"
+        << "  --openmp       trace with OpenMP using --threads and --schedule\n"
+        << "  --threads N    OpenMP worker count (default 1)\n"
+        << "  --schedule S   static (default), dynamic, or guided\n"
+        << "  --openmp-matrix  serial/sse2/avx2 plus scalar and AVX2 OpenMP at 1,2,4,8,16 threads\n"
+        << "  --summary PATH write the OpenMP scaling table\n";
 }
 
 bool ParseUint(const std::string& text, uint32_t& out) {
@@ -202,6 +221,45 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
             options.variant = std::move(v);
             continue;
         }
+        if (arg == "--openmp") {
+            options.openmp = true;
+            continue;
+        }
+        if (arg == "--openmp-matrix") {
+            options.openmpMatrix = true;
+            continue;
+        }
+        if (arg == "--threads") {
+            const char* value = requireValue("--threads");
+            if (!value)
+                return false;
+            if (!ParseInt(value, options.threads)) {
+                error = "--threads expects a positive integer";
+                return false;
+            }
+            continue;
+        }
+        if (arg == "--schedule") {
+            const char* value = requireValue("--schedule");
+            if (!value)
+                return false;
+            options.schedule = value;
+            std::transform(options.schedule.begin(), options.schedule.end(), options.schedule.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            if (options.schedule != "static" && options.schedule != "dynamic" && options.schedule != "guided") {
+                error = "--schedule expects static, dynamic, or guided";
+                return false;
+            }
+            continue;
+        }
+        if (arg == "--summary") {
+            const char* value = requireValue("--summary");
+            if (!value)
+                return false;
+            options.summary = std::filesystem::path(value);
+            continue;
+        }
         error = "Unknown argument: " + arg;
         return false;
     }
@@ -249,13 +307,24 @@ int TraceRepeats(const Options& options, double warmupMs) {
     return std::clamp(std::max(needed, options.repeats), 1, kProfileRepeatCap);
 }
 
-acoustics::Settings MakeSettings(uint32_t rays, acoustics::ExecutionBackend backend) {
+acoustics::WorkSchedule ParseSchedule(const std::string& name) {
+    if (name == "dynamic")
+        return acoustics::WorkSchedule::Dynamic;
+    if (name == "guided")
+        return acoustics::WorkSchedule::Guided;
+    return acoustics::WorkSchedule::Static;
+}
+
+acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant) {
     acoustics::Settings settings;
     settings.raysPerSource = rays;
     settings.maxBounces = kMaxBounces;
     settings.maxDuration = kDurationSec;
     settings.randomSeed = kSeed;
-    settings.backend = backend;
+    settings.backend = variant.backend;
+    settings.enableOpenMP = variant.openmp;
+    settings.numThreads = variant.threads;
+    settings.workSchedule = variant.schedule;
     settings.SetAirConditions({});
     return settings;
 }
@@ -343,6 +412,7 @@ acoustics::MonoAudio MakeDrySignal() {
 
 struct Row {
     const char* variant = "serial";
+    int threads = 1;
     uint32_t rays = 0;
     const char* phase = "";
     int repeats = 0;
@@ -391,7 +461,7 @@ public:
         if (!stream_)
             return;
         stream_ << std::fixed
-                << row.variant << ",1," << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
+                << row.variant << ',' << row.threads << ',' << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
                 << std::setprecision(6) << row.moments.mean << ','
                 << row.moments.median << ','
                 << row.moments.minimum << ','
@@ -422,12 +492,12 @@ bool RunRayCount(
     const Options& options,
     uint32_t rays,
     uint32_t materialId,
-    acoustics::ExecutionBackend backend,
-    const char* variantLabel,
+    const VariantRun& variant,
     CsvWriter& csv,
     std::vector<Row>& collectedRows
 ) {
-    const acoustics::Settings settings = MakeSettings(rays, backend);
+    const acoustics::Settings settings = MakeSettings(rays, variant);
+    const char* variantLabel = variant.label;
     const acoustics::Source source = MakeSource();
     const acoustics::Receiver listener = MakeListener();
     const std::vector<acoustics::Source> sources{source};
@@ -443,6 +513,7 @@ bool RunRayCount(
     const double geometryChecksum = GeometrySignature(scratch);
     Row geometry;
     geometry.variant = variantLabel;
+    geometry.threads = variant.openmp ? variant.threads : 1;
     geometry.rays = rays;
     geometry.phase = "geometry";
     geometry.repeats = options.repeats;
@@ -461,6 +532,7 @@ bool RunRayCount(
     const double bvhChecksum = BvhSignature(bvh);
     Row build;
     build.variant = variantLabel;
+    build.threads = variant.openmp ? variant.threads : 1;
     build.rays = rays;
     build.phase = "bvh_build";
     build.repeats = options.repeats;
@@ -485,6 +557,22 @@ bool RunRayCount(
         }
         if (SameFingerprint(*expected, fingerprint))
             return true;
+        const bool sameCounts = expected->stats.emitted == fingerprint.stats.emitted
+            && expected->stats.segments == fingerprint.stats.segments
+            && expected->stats.surfaceHits == fingerprint.stats.surfaceHits
+            && expected->stats.earHits == fingerprint.stats.earHits
+            && expected->stats.headOcclusions == fingerprint.stats.headOcclusions
+            && expected->stats.escaped == fingerprint.stats.escaped
+            && expected->stats.russianRouletteKills == fingerprint.stats.russianRouletteKills;
+        const double energyDelta = std::fabs(expected->energy - fingerprint.energy);
+        // Dynamic and guided give different threads different blocks on each pass.
+        // Counters stay exact; only the echogram reduction order moves the last bits.
+        const bool reductionOrderSchedule = variant.schedule == acoustics::WorkSchedule::Dynamic
+            || variant.schedule == acoustics::WorkSchedule::Guided;
+        if (reductionOrderSchedule && sameCounts && energyDelta <= 1e-9) {
+            std::cout << "  reduction-order energy drift " << std::setprecision(17) << energyDelta << "\n";
+            return true;
+        }
         std::cerr << "Result changed between passes with seed " << kSeed << " and " << rays << " rays\n"
                   << "  emitted " << expected->stats.emitted << " vs " << fingerprint.stats.emitted
                   << "  earHits " << expected->stats.earHits << " vs " << fingerprint.stats.earHits
@@ -528,6 +616,7 @@ bool RunRayCount(
 
     Row trace;
     trace.variant = variantLabel;
+    trace.threads = simulator.LastActiveThreads();
     trace.rays = rays;
     trace.phase = "trace";
     trace.repeats = traceRepeats;
@@ -540,7 +629,8 @@ bool RunRayCount(
     if (trace.moments.mean > 0.0)
         trace.raysPerSec = static_cast<double>(last.stats.emitted) / (trace.moments.mean / 1000.0);
     PrintRow(trace);
-    std::cout << "  emitted " << last.stats.emitted
+    std::cout << "  threads " << simulator.LastActiveThreads()
+              << "  emitted " << last.stats.emitted
               << "  segments " << last.stats.segments
               << "  surfaceHits " << last.stats.surfaceHits
               << "  earHits " << last.stats.earHits
@@ -568,6 +658,7 @@ bool RunRayCount(
     const double impulseChecksum = AudioEnergy(impulse);
     Row rir;
     rir.variant = variantLabel;
+    rir.threads = variant.openmp ? variant.threads : 1;
     rir.rays = rays;
     rir.phase = "rir";
     rir.repeats = options.repeats;
@@ -587,6 +678,7 @@ bool RunRayCount(
     const double wetChecksum = AudioEnergy(wetAudio);
     Row convolve;
     convolve.variant = variantLabel;
+    convolve.threads = variant.openmp ? variant.threads : 1;
     convolve.rays = rays;
     convolve.phase = "convolve";
     convolve.repeats = options.repeats;
@@ -596,6 +688,78 @@ bool RunRayCount(
     csv.Write(convolve);
     collectedRows.push_back(convolve);
     return true;
+}
+
+void PrintOpenMpScaling(const std::vector<Row>& rows, const std::optional<std::filesystem::path>& summaryPath) {
+    const Row* serial = nullptr;
+    const Row* scalarOne = nullptr;
+    const Row* avxOne = nullptr;
+    std::vector<const Row*> traces;
+    for (const Row& row : rows) {
+        if (std::string(row.phase) != "trace")
+            continue;
+        traces.push_back(&row);
+        if (std::string(row.variant) == "serial")
+            serial = &row;
+        if (std::string(row.variant) == "scalar-omp-1")
+            scalarOne = &row;
+        if (std::string(row.variant) == "avx2-omp-1")
+            avxOne = &row;
+    }
+
+    std::ostringstream text;
+    text << std::fixed;
+    text << "OpenMP scaling (trace phase)\n";
+    text << "variant,threads,mean_ms,median_ms,stddev_ms,rays_per_s,segments_per_s,"
+            "speedup_vs_omp1,efficiency,speedup_vs_serial_or_native,"
+            "emitted,segments,surface_hits,ear_hits,checksum\n";
+    for (const Row* row : traces) {
+        const bool avxFamily = std::string(row->variant).rfind("avx2", 0) == 0;
+        const Row* ompBase = avxFamily ? avxOne : scalarOne;
+        const Row* nativeBase = avxFamily ? nullptr : serial;
+        if (avxFamily) {
+            for (const Row* candidate : traces) {
+                if (std::string(candidate->variant) == "avx2")
+                    nativeBase = candidate;
+            }
+        } else if (std::string(row->variant).rfind("sse2", 0) == 0) {
+            nativeBase = nullptr;
+            for (const Row* candidate : traces) {
+                if (std::string(candidate->variant) == "serial")
+                    nativeBase = candidate;
+            }
+        }
+        const double speedupOmp = (ompBase && ompBase->moments.mean > 0.0 && row->moments.mean > 0.0)
+            ? ompBase->moments.mean / row->moments.mean
+            : 0.0;
+        const double speedupNative = (nativeBase && nativeBase->moments.mean > 0.0 && row->moments.mean > 0.0)
+            ? nativeBase->moments.mean / row->moments.mean
+            : 0.0;
+        const double efficiency = (row->threads > 0) ? speedupOmp / static_cast<double>(row->threads) : 0.0;
+        const double segmentsPerSec = row->moments.mean > 0.0
+            ? static_cast<double>(row->segments) / (row->moments.mean / 1000.0)
+            : 0.0;
+        text << row->variant << ',' << row->threads << ','
+             << std::setprecision(3) << row->moments.mean << ','
+             << row->moments.median << ','
+             << row->moments.stddev << ','
+             << std::setprecision(1) << row->raysPerSec << ','
+             << segmentsPerSec << ','
+             << std::setprecision(3) << speedupOmp << ','
+             << efficiency << ','
+             << speedupNative << ','
+             << row->emitted << ',' << row->segments << ',' << row->surfaceHits << ','
+             << row->earHits << ',' << std::setprecision(17) << row->checksum << '\n';
+    }
+    std::cout << "\n" << text.str();
+    if (!summaryPath)
+        return;
+    if (summaryPath->has_parent_path())
+        std::filesystem::create_directories(summaryPath->parent_path());
+    std::ofstream out(*summaryPath, std::ios::trunc);
+    if (!out)
+        throw std::runtime_error("Could not write summary: " + summaryPath->string());
+    out << text.str();
 }
 
 void PrintSimdAndAmdahlSummary(const std::vector<Row>& rows) {
@@ -691,40 +855,63 @@ int main(int argc, char** argv) {
             ? std::vector<uint32_t>(kSuiteRays.begin(), kSuiteRays.end())
             : std::vector<uint32_t>{options.rays};
 
-        struct VariantSpec {
-            acoustics::ExecutionBackend backend;
-            const char* label;
-        };
-        std::vector<VariantSpec> variants;
-        if (options.variant == "all") {
-            variants.push_back({acoustics::ExecutionBackend::Serial, "serial"});
-            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2"});
+        std::vector<std::string> labelStorage;
+        labelStorage.reserve(16);
+        std::vector<VariantRun> variants;
+        if (options.openmpMatrix) {
+            auto addVariant = [&](acoustics::ExecutionBackend backend, std::string label, bool openmp, int threads) {
+                labelStorage.push_back(std::move(label));
+                variants.push_back({
+                    backend,
+                    nullptr,
+                    openmp,
+                    threads,
+                    acoustics::WorkSchedule::Static
+                });
+            };
+            addVariant(acoustics::ExecutionBackend::Serial, "serial", false, 1);
+            addVariant(acoustics::ExecutionBackend::Sse2, "sse2", false, 1);
+            if (acoustics::CpuSupportsAvx2AndFma())
+                addVariant(acoustics::ExecutionBackend::Avx2, "avx2", false, 1);
+            for (int threads : {1, 2, 4, 8, 16})
+                addVariant(acoustics::ExecutionBackend::Serial, "scalar-omp-" + std::to_string(threads), true, threads);
             if (acoustics::CpuSupportsAvx2AndFma()) {
-                variants.push_back({acoustics::ExecutionBackend::Avx2, "avx2"});
+                for (int threads : {1, 2, 4, 8, 16})
+                    addVariant(acoustics::ExecutionBackend::Avx2, "avx2-omp-" + std::to_string(threads), true, threads);
+            }
+            for (size_t i = 0; i < variants.size(); ++i)
+                variants[i].label = labelStorage[i].c_str();
+        } else if (options.variant == "all") {
+            variants.push_back({acoustics::ExecutionBackend::Serial, "serial", options.openmp, options.threads, ParseSchedule(options.schedule)});
+            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2", options.openmp, options.threads, ParseSchedule(options.schedule)});
+            if (acoustics::CpuSupportsAvx2AndFma()) {
+                variants.push_back({acoustics::ExecutionBackend::Avx2, "avx2", options.openmp, options.threads, ParseSchedule(options.schedule)});
             }
         } else if (options.variant == "sse2") {
-            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2"});
+            variants.push_back({acoustics::ExecutionBackend::Sse2, "sse2", options.openmp, options.threads, ParseSchedule(options.schedule)});
         } else if (options.variant == "avx2") {
             const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
-            variants.push_back({resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "avx2" : "sse2"});
+            variants.push_back({resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "avx2" : "sse2", options.openmp, options.threads, ParseSchedule(options.schedule)});
         } else if (options.variant == "auto") {
             const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto);
             const char* label = resolved == acoustics::ExecutionBackend::Avx2
                 ? "avx2"
                 : (resolved == acoustics::ExecutionBackend::Sse2 ? "sse2" : "serial");
-            variants.push_back({resolved, label});
+            variants.push_back({resolved, label, options.openmp, options.threads, ParseSchedule(options.schedule)});
         } else {
-            variants.push_back({acoustics::ExecutionBackend::Serial, "serial"});
+            variants.push_back({acoustics::ExecutionBackend::Serial, "serial", options.openmp, options.threads, ParseSchedule(options.schedule)});
         }
 
         std::vector<Row> collectedRows;
         for (const auto& v : variants) {
             for (uint32_t rays : rayCounts) {
-                if (!RunRayCount(options, rays, materialId, v.backend, v.label, csv, collectedRows))
+                if (!RunRayCount(options, rays, materialId, v, csv, collectedRows))
                     return 1;
             }
         }
         PrintSimdAndAmdahlSummary(collectedRows);
+        if (options.openmpMatrix || options.summary)
+            PrintOpenMpScaling(collectedRows, options.summary);
         std::cout << "\nConsume sink " << std::setprecision(17) << g_consume << "\n";
         return 0;
     } catch (const std::exception& failure) {

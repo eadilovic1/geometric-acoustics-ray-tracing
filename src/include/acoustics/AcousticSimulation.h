@@ -173,6 +173,15 @@ struct AirConditions {
     float relativeHumidityPercent = 50.0f;
 };
 
+/// How independent ray blocks are handed to OpenMP workers.
+/// Static is one contiguous range per thread when parallelChunkSize is 0.
+/// Dynamic and guided schedule fixed-size blocks (default 256 rays).
+enum class WorkSchedule {
+    Static,
+    Dynamic,
+    Guided
+};
+
 struct Settings {
     uint32_t raysPerSource = 50000;
 
@@ -213,6 +222,18 @@ bool enableDirectSound = false;
 
     using ExecutionBackend = acoustics::ExecutionBackend;
     ExecutionBackend backend = ExecutionBackend::Serial;
+
+    /// When true and OpenMP is compiled in, rays are distributed across workers.
+    /// The original Serial, SSE2 and AVX2 paths stay in place while this is false.
+    bool enableOpenMP = false;
+
+    /// Worker count for enableOpenMP. 0 uses omp_get_max_threads().
+    int numThreads = 0;
+
+    WorkSchedule workSchedule = WorkSchedule::Static;
+
+    /// Rays per scheduled block. 0 selects an automatic size for workSchedule.
+    uint32_t parallelChunkSize = 0;
 };
 
 
@@ -277,10 +298,15 @@ public:
         std::vector<RayDebugSegment>* debugSegments = nullptr
     ) const;
 
+    /// Team size observed by the most recent Run. Always 1 when OpenMP is off.
+    [[nodiscard]] int LastActiveThreads() const noexcept { return lastActiveThreads_; }
+
 private:
     const BVH& bvh_;
 
     const AcousticMaterialLibrary& materials_;
+
+    mutable int lastActiveThreads_ = 1;
 };
 
 /// Stateless, thread-safe SSE2 worker tracing rays [beginRay, endRay) for one source.

@@ -109,6 +109,9 @@ private:
         std::vector<float> rightEchoPeaks;
         std::vector<acoustics::RayDebugSegment> debugSegments;
         std::unique_ptr<MeshBuffer> debugRayMesh;
+        double traceMilliseconds = 0.0;
+        int activeThreads = 1;
+        acoustics::ExecutionBackend resolvedBackend = acoustics::ExecutionBackend::Serial;
     };
 
     const Scene *m_acousticScene = nullptr;
