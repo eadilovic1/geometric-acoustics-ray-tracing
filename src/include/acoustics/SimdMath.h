@@ -143,23 +143,17 @@ struct alignas(16) Float4 {
     [[nodiscard]] static Float4 Sqrt(Float4 a) { return Float4(_mm_sqrt_ps(a.v)); }
     [[nodiscard]] static Float4 Rcp(Float4 a) { return Float4(_mm_rcp_ps(a.v)); }
 
-    /// Returns a where mask sign bit is set, and b otherwise: mask ? a : b.
+    /// Returns a where mask bits are set, and b otherwise: mask ? a : b.
+    /// SSE2 and/andnot/or keeps one definition in baseline and AVX2 translation units.
     [[nodiscard]] static Float4 Blend(Float4 mask, Float4 a, Float4 b) {
-#if defined(__SSE4_1__)
-        return Float4(_mm_blendv_ps(b.v, a.v, mask.v));
-#else
         return Float4(_mm_or_ps(_mm_and_ps(mask.v, a.v), _mm_andnot_ps(mask.v, b.v)));
-#endif
     }
 
     [[nodiscard]] static int MoveMask(Float4 a) { return _mm_movemask_ps(a.v); }
 
+    /// SSE2 mul+add keeps one definition in baseline and AVX2 translation units.
     [[nodiscard]] static Float4 Fma(Float4 a, Float4 b, Float4 c) {
-#if defined(__FMA__) || (defined(_MSC_VER) && defined(__AVX2__))
-        return Float4(_mm_fmadd_ps(a.v, b.v, c.v));
-#else
         return Float4(_mm_add_ps(_mm_mul_ps(a.v, b.v), c.v));
-#endif
     }
 
     Float4& operator+=(Float4 rhs) { v = _mm_add_ps(v, rhs.v); return *this; }
