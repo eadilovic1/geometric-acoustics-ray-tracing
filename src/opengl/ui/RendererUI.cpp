@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <utility>
 
@@ -1631,7 +1632,12 @@ void RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
 
     AcousticRun run{m_acousticReceiver, acoustics::Echogram(runSettings.maxDuration), {},
                     m_cachedAcousticGeometry->GetTriangleCount(), m_acousticAir, runSettings.speedOfSound};
+    const auto traceStart = std::chrono::steady_clock::now();
     run.stats = simulator.Run(sources, run.listener, run.echogram, runSettings, &run.debugSegments);
+    run.traceMilliseconds = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - traceStart).count();
+    run.activeThreads = simulator.LastActiveThreads();
+    run.resolvedBackend = acoustics::ResolveExecutionBackend(runSettings.backend);
     run.metrics = acoustics::RoomMetrics::Compute(run.echogram);
     run.enclosedVolume = scene.GetEnclosedAcousticVolume();
     if (run.enclosedVolume > 0.0f) {
@@ -1857,6 +1863,32 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::PopItemWidth();
         ImGui::TextColored(Pal::TextMid, "Air pressure: 101.325 kPa (fixed)");
 
+        int backendIndex = static_cast<int>(settings.backend);
+        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2"};
+        if (ImGui::Combo("Backend", &backendIndex, backendNames, IM_ARRAYSIZE(backendNames)))
+            settings.backend = static_cast<acoustics::ExecutionBackend>(backendIndex);
+
+#if defined(ACOUSTICS_HAS_OPENMP)
+        ImGui::Checkbox("OpenMP", &settings.enableOpenMP);
+        ImGui::BeginDisabled(!settings.enableOpenMP);
+        ImGui::SetNextItemWidth(buttonWidth * 0.5f);
+        ImGui::InputInt("Threads", &settings.numThreads);
+        if (settings.numThreads < 0)
+            settings.numThreads = 0;
+        int scheduleIndex = static_cast<int>(settings.workSchedule);
+        const char *scheduleNames[] = {"Static", "Dynamic", "Guided"};
+        if (ImGui::Combo("Schedule", &scheduleIndex, scheduleNames, IM_ARRAYSIZE(scheduleNames)))
+            settings.workSchedule = static_cast<acoustics::WorkSchedule>(scheduleIndex);
+        ImGui::EndDisabled();
+        ImGui::TextColored(Pal::TextDim, "Threads 0 uses the OpenMP default team size.");
+#else
+        ImGui::BeginDisabled();
+        bool openMpUnavailable = false;
+        ImGui::Checkbox("OpenMP", &openMpUnavailable);
+        ImGui::EndDisabled();
+        ImGui::TextColored(Pal::TextDim, "This build was compiled without OpenMP.");
+#endif
+
         if (ImGui::Button("Run Simulation", ImVec2(buttonWidth, 0))) {
             try {
                 ExecuteAcousticSimulation(scene, frame, false);
@@ -1982,6 +2014,9 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         const auto &position = run.listener.headCenter;
         ImGui::Indent();
         ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextMid);
+        ImGui::Text("Simulation: %.1f ms", run.traceMilliseconds);
+        ImGui::Text("Backend: %s    Threads: %d",
+                    acoustics::ExecutionBackendName(run.resolvedBackend), run.activeThreads);
         ImGui::Text("Triangles: %s", FormatCompact(run.triangleCount).c_str());
         ImGui::Text("Rays: %s    Ear hits: %s (L: %s, R: %s)",
                     FormatCompact(run.stats.emitted).c_str(),

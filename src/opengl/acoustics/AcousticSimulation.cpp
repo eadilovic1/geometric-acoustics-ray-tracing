@@ -9,7 +9,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <utility>
+
+#if defined(ACOUSTICS_HAS_OPENMP)
+#include <omp.h>
+#endif
 
 namespace acoustics {
 
@@ -885,6 +891,404 @@ void TraceRayRangeSse2(
     }
 }
 
+namespace {
+
+struct SequentialMt19937 {
+    std::mt19937& rng;
+
+    void BeginRay(uint32_t) noexcept {}
+
+    float NextFloat() { return std::generate_canonical<float, 24>(rng); }
+};
+
+/// Cheap per-ray Xorshift32. The seed is (baseSeed, source, global ray index),
+/// so the stream does not depend on thread count, schedule, or chunk size.
+/// It is not the sequential mt19937 stream used by the non-OpenMP Serial path.
+struct PerRayXorshift {
+    simd::SimdRngScalar rng{};
+    uint32_t seed = 0;
+    uint32_t sourceIndex = 0;
+
+    void BeginRay(uint32_t rayIndex) noexcept { rng.Seed(seed, sourceIndex, rayIndex); }
+
+    float NextFloat() noexcept { return rng.NextFloat(); }
+};
+
+struct NoRayCapture {
+    bool operator()(uint32_t, uint64_t) const noexcept { return false; }
+};
+
+struct IndexRayCapture {
+    uint32_t raysPerSource = 0;
+
+    bool operator()(uint32_t rayIndex, uint64_t) const noexcept {
+        return detail::ShouldCaptureDebugRay(rayIndex, raysPerSource);
+    }
+};
+
+template <typename Rng, typename CaptureFn>
+void TraceScalarRange(
+    const Source& source,
+    uint32_t beginRay,
+    uint32_t endRay,
+    const SimulationPrep& prep,
+    const Settings& cfg,
+    const BVH& bvh,
+    Rng& rng,
+    CaptureFn captureFn,
+    Echogram& echogram,
+    TraceStats& stats,
+    std::vector<RayDebugSegment>* debugSegments
+) {
+    if (beginRay >= endRay || cfg.raysPerSource == 0u) {
+        return;
+    }
+
+    const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
+    const float initialMaxEnergy = MaxEnergy(rayInitialEnergy);
+    const float energyCutoff = initialMaxEnergy * cfg.minEnergyFraction;
+    if (initialMaxEnergy <= 0.0f) {
+        return;
+    }
+
+    for (uint32_t i = beginRay; i < endRay; ++i) {
+        rng.BeginRay(i);
+        const bool capturePath = captureFn(i, stats.emitted);
+        ++stats.emitted;
+
+        glm::vec3 rayOrigin = source.position;
+        glm::vec3 rayDirection{0.0f, 0.0f, -1.0f};
+        OctaveBands rayEnergy = rayInitialEnergy;
+
+        if (source.pattern == Source::Pattern::Omni) {
+            rayDirection = SampleFibonacciSphere(i, cfg.raysPerSource);
+        } else if (source.pattern == Source::Pattern::Cone) {
+            float falloff = 1.0f;
+            rayDirection = SampleSpotConeWithRng(source, [&]() { return rng.NextFloat(); }, falloff);
+            rayEnergy = rayEnergy * falloff;
+        } else if (source.pattern == Source::Pattern::Parallel) {
+            SampleParallelRay(source, i, cfg.raysPerSource, rayOrigin, rayDirection);
+        }
+
+        AcousticRay ray(rayOrigin, rayDirection, rayEnergy);
+
+        for (;;) {
+            if (ray.bounceCount > cfg.maxBounces) {
+                break;
+            }
+
+            const float remainingDistance = prep.maxPathLength - ray.distanceTraveled;
+            if (remainingDistance <= 0.0f) {
+                break;
+            }
+
+            const float maxT = std::min(remainingDistance, cfg.maxSegmentDistance);
+            const AcousticHit hit = bvh.Intersect(ray, cfg.rayOffset, maxT);
+            const float segment = hit.HasHit() ? hit.distance : maxT;
+
+            if (capturePath && debugSegments) {
+                debugSegments->push_back({ray.origin, ray.PointAt(segment), ray.bounceCount});
+            }
+
+            ++stats.segments;
+
+            if (!cfg.enableDirectSound ||
+                source.pattern != Source::Pattern::Omni ||
+                ray.bounceCount > 0) {
+                CheckReceiver(ray, segment, prep, echogram, stats);
+            }
+
+            ray.Advance(segment);
+            ray.energy = AtDistance(ray.energy, segment, prep.clampedAir);
+
+            if (!hit.HasHit()) {
+                ++stats.escaped;
+                break;
+            }
+
+            ++stats.surfaceHits;
+
+            if (ray.bounceCount >= cfg.maxBounces) {
+                break;
+            }
+
+            const bool knownMaterial = hit.materialId < prep.reflectedEnergy.size();
+            const OctaveBands& reflected = knownMaterial
+                ? prep.reflectedEnergy[hit.materialId]
+                : prep.fallbackReflected;
+            const float scattering = knownMaterial
+                ? prep.clampedScattering[hit.materialId]
+                : prep.fallbackScattering;
+
+            ray.energy *= reflected;
+
+            const glm::vec3 normal = SafeUnit(
+                glm::dot(hit.normal, ray.direction) < 0.0f ? hit.normal : -hit.normal,
+                {0, 1, 0}
+            );
+            const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
+            const bool isDiffuse = rng.NextFloat() < scattering;
+            // Draw xi1 then xi2 only for a diffuse bounce. Passing both calls as
+            // function arguments left their order unspecified and changed the
+            // sequential mt19937 stream relative to bd4548f.
+            glm::vec3 nextDirection = specularDir;
+            if (isDiffuse) {
+                const float xi1 = rng.NextFloat();
+                const float xi2 = rng.NextFloat();
+                nextDirection = SampleCosineHemisphere(normal, xi1, xi2);
+            }
+
+            const float currentMax = MaxEnergy(ray.energy);
+            if (currentMax < energyCutoff) {
+                if (rng.NextFloat() < cfg.russianRouletteProb) {
+                    ++stats.russianRouletteKills;
+                    break;
+                }
+                ray.energy *= (1.0f / (1.0f - cfg.russianRouletteProb));
+            }
+
+            ray.origin += normal * cfg.rayOffset;
+            ray.SetDirection(nextDirection);
+            ++ray.bounceCount;
+        }
+    }
+}
+
+struct DebugBatch {
+    uint32_t beginRay = 0;
+    std::vector<RayDebugSegment> segments;
+};
+
+struct ParallelTraceJob {
+    uint32_t sourceIndex = 0;
+    const Source* source = nullptr;
+    const Receiver* receiver = nullptr;
+    const BVH* bvh = nullptr;
+    const AcousticMaterialLibrary* materials = nullptr;
+    const Settings* settings = nullptr;
+    const SimulationPrep* prep = nullptr;
+    Echogram* localEchograms = nullptr;
+    TraceStats* localStats = nullptr;
+    std::vector<DebugBatch>* localDebug = nullptr;
+    uint32_t chunkSize = 1;
+    uint32_t rayCount = 0;
+    ExecutionBackend backend = ExecutionBackend::Serial;
+    bool wantDebug = false;
+    int slotCount = 0;
+};
+
+void TraceScheduledChunk(const ParallelTraceJob& job, int chunk, int slot) {
+    if (slot < 0 || slot >= job.slotCount || job.source == nullptr || job.settings == nullptr) {
+        return;
+    }
+
+    const uint64_t begin64 = static_cast<uint64_t>(chunk) * job.chunkSize;
+    if (begin64 >= job.rayCount) {
+        return;
+    }
+    const uint32_t begin = static_cast<uint32_t>(begin64);
+    const uint32_t end = static_cast<uint32_t>(
+        std::min<uint64_t>(job.rayCount, begin64 + job.chunkSize)
+    );
+
+    std::vector<RayDebugSegment> chunkDebug;
+    std::vector<RayDebugSegment>* debugPtr = job.wantDebug ? &chunkDebug : nullptr;
+
+    if (job.backend == ExecutionBackend::Avx2) {
+        TraceRayRangeAvx2(
+            job.sourceIndex, begin, end, *job.source, *job.receiver, *job.bvh, *job.materials,
+            *job.settings, job.localEchograms[slot], job.localStats[slot], debugPtr
+        );
+    } else if (job.backend == ExecutionBackend::Sse2) {
+        TraceRayRangeSse2(
+            job.sourceIndex, begin, end, *job.source, *job.receiver, *job.bvh, *job.materials,
+            *job.settings, job.localEchograms[slot], job.localStats[slot], debugPtr
+        );
+    } else {
+        PerRayXorshift rng;
+        rng.seed = job.settings->randomSeed;
+        rng.sourceIndex = job.sourceIndex;
+        if (job.wantDebug) {
+            IndexRayCapture capture{job.settings->raysPerSource};
+            TraceScalarRange(
+                *job.source, begin, end, *job.prep, *job.settings, *job.bvh, rng, capture,
+                job.localEchograms[slot], job.localStats[slot], debugPtr
+            );
+        } else {
+            TraceScalarRange(
+                *job.source, begin, end, *job.prep, *job.settings, *job.bvh, rng, NoRayCapture{},
+                job.localEchograms[slot], job.localStats[slot], nullptr
+            );
+        }
+    }
+
+    if (job.wantDebug && !chunkDebug.empty()) {
+        job.localDebug[slot].push_back(DebugBatch{begin, std::move(chunkDebug)});
+    }
+}
+
+uint32_t AutomaticChunkRays(WorkSchedule schedule, int threads, uint32_t rayCount, uint32_t requested) {
+    if (requested > 0u) {
+        return requested;
+    }
+    if (schedule == WorkSchedule::Static) {
+        const uint32_t workers = static_cast<uint32_t>(std::max(threads, 1));
+        return std::max(1u, static_cast<uint32_t>((static_cast<uint64_t>(rayCount) + workers - 1u) / workers));
+    }
+    return 256u;
+}
+
+int ResolveOpenMpThreads(const Settings& cfg) {
+#if defined(ACOUSTICS_HAS_OPENMP)
+    if (cfg.numThreads > 0) {
+        return cfg.numThreads;
+    }
+    const int available = omp_get_max_threads();
+    return available > 0 ? available : 1;
+#else
+    (void)cfg;
+    return 1;
+#endif
+}
+
+TraceStats RunWithOpenMP(
+    const BVH& bvh,
+    const AcousticMaterialLibrary& materials,
+    const std::vector<Source>& sources,
+    const Receiver& receiver,
+    Echogram& echogram,
+    const Settings& cfg,
+    ExecutionBackend activeBackend,
+    std::vector<RayDebugSegment>* debugSegments,
+    int& activeThreads
+) {
+    TraceStats stats;
+    activeThreads = 1;
+#if !defined(ACOUSTICS_HAS_OPENMP)
+    (void)bvh;
+    (void)materials;
+    (void)sources;
+    (void)receiver;
+    (void)echogram;
+    (void)cfg;
+    (void)activeBackend;
+    (void)debugSegments;
+    return stats;
+#else
+    const int threads = std::max(1, ResolveOpenMpThreads(cfg));
+    activeThreads = threads;
+
+    std::vector<Echogram> localEchos;
+    localEchos.reserve(static_cast<size_t>(threads));
+    for (int slot = 0; slot < threads; ++slot) {
+        localEchos.push_back(echogram);
+        localEchos.back().Clear();
+    }
+    std::vector<TraceStats> localStats(static_cast<size_t>(threads));
+    std::vector<std::vector<DebugBatch>> localDebug(static_cast<size_t>(threads));
+
+    const SimulationPrep prep = PrepareSimulation(receiver, cfg, materials);
+    const bool wantDebug = debugSegments != nullptr;
+
+    for (uint32_t sourceIndex = 0; sourceIndex < static_cast<uint32_t>(sources.size()); ++sourceIndex) {
+        const Source& source = sources[sourceIndex];
+        const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
+        if (MaxEnergy(rayInitialEnergy) <= 0.0f) {
+            continue;
+        }
+
+        if (cfg.enableDirectSound) {
+            DepositDirectSound(source, receiver, bvh, cfg, echogram);
+        }
+
+        for (auto& local : localEchos) {
+            local.Clear();
+        }
+        std::fill(localStats.begin(), localStats.end(), TraceStats{});
+        for (auto& batches : localDebug) {
+            batches.clear();
+        }
+
+        const uint32_t chunkSize = AutomaticChunkRays(
+            cfg.workSchedule, threads, cfg.raysPerSource, cfg.parallelChunkSize
+        );
+        const uint64_t chunkCount64 =
+            (static_cast<uint64_t>(cfg.raysPerSource) + chunkSize - 1u) / chunkSize;
+        if (chunkCount64 > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument("OpenMP chunk count exceeds the signed loop range");
+        }
+        const int chunkCount = static_cast<int>(chunkCount64);
+
+        ParallelTraceJob job;
+        job.sourceIndex = sourceIndex;
+        job.source = &source;
+        job.receiver = &receiver;
+        job.bvh = &bvh;
+        job.materials = &materials;
+        job.settings = &cfg;
+        job.prep = &prep;
+        job.localEchograms = localEchos.data();
+        job.localStats = localStats.data();
+        job.localDebug = localDebug.data();
+        job.chunkSize = chunkSize;
+        job.rayCount = cfg.raysPerSource;
+        job.backend = activeBackend;
+        job.wantDebug = wantDebug;
+        job.slotCount = threads;
+
+        int observed = threads;
+        const WorkSchedule selectedSchedule = cfg.workSchedule;
+#pragma omp parallel default(none) shared(job, chunkCount, observed, threads, selectedSchedule) num_threads(threads)
+        {
+#pragma omp single
+            observed = omp_get_num_threads();
+
+            if (selectedSchedule == WorkSchedule::Dynamic) {
+#pragma omp for schedule(dynamic, 1)
+                for (int chunk = 0; chunk < chunkCount; ++chunk) {
+                    TraceScheduledChunk(job, chunk, omp_get_thread_num());
+                }
+            } else if (selectedSchedule == WorkSchedule::Guided) {
+#pragma omp for schedule(guided, 1)
+                for (int chunk = 0; chunk < chunkCount; ++chunk) {
+                    TraceScheduledChunk(job, chunk, omp_get_thread_num());
+                }
+            } else {
+#pragma omp for schedule(static)
+                for (int chunk = 0; chunk < chunkCount; ++chunk) {
+                    TraceScheduledChunk(job, chunk, omp_get_thread_num());
+                }
+            }
+        }
+        activeThreads = observed;
+
+        for (int slot = 0; slot < threads; ++slot) {
+            echogram.MergeFrom(localEchos[static_cast<size_t>(slot)]);
+            stats += localStats[static_cast<size_t>(slot)];
+        }
+
+        if (wantDebug) {
+            std::vector<DebugBatch> ordered;
+            for (auto& batches : localDebug) {
+                for (auto& batch : batches) {
+                    ordered.push_back(std::move(batch));
+                }
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const DebugBatch& a, const DebugBatch& b) {
+                return a.beginRay < b.beginRay;
+            });
+            for (const DebugBatch& batch : ordered) {
+                debugSegments->insert(debugSegments->end(), batch.segments.begin(), batch.segments.end());
+            }
+        }
+    }
+
+    return stats;
+#endif
+}
+
+} // namespace
+
 TraceStats Simulator::Run(
     const std::vector<Source>& sources,
     const Receiver& receiver,
@@ -907,6 +1311,15 @@ TraceStats Simulator::Run(
 
     const ExecutionBackend activeBackend = ResolveExecutionBackend(cfg.backend);
     TraceStats stats;
+    lastActiveThreads_ = 1;
+
+#if defined(ACOUSTICS_HAS_OPENMP)
+    if (cfg.enableOpenMP) {
+        return RunWithOpenMP(
+            bvh_, materials_, sources, receiver, echogram, cfg, activeBackend, debugSegments, lastActiveThreads_
+        );
+    }
+#endif
 
     if (activeBackend != ExecutionBackend::Serial) {
         for (uint32_t sourceIdx = 0; sourceIdx < static_cast<uint32_t>(sources.size()); ++sourceIdx) {
@@ -955,7 +1368,6 @@ TraceStats Simulator::Run(
         // Početna energija po zraci za ovaj izvor: E0 = power / N
         const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
         const float initialMaxEnergy = MaxEnergy(rayInitialEnergy);
-        const float energyCutoff = initialMaxEnergy * cfg.minEnergyFraction;
 
         if (initialMaxEnergy <= 0.0f) {
             continue; // Ugašen ili izvor nulte snage
@@ -972,135 +1384,19 @@ TraceStats Simulator::Run(
             );
         }
 
-        for (uint32_t i = 0; i < cfg.raysPerSource; ++i) {
-            const bool capturePath = capturedPaths < debugPathCount && stats.emitted == nextDebugRay;
-            if (capturePath) {
+        SequentialMt19937 sequentialRng{rng};
+        auto captureSerial = [&](uint32_t, uint64_t emitted) -> bool {
+            if (capturedPaths < debugPathCount && emitted == nextDebugRay) {
                 ++capturedPaths;
                 nextDebugRay = capturedPaths * totalRays / debugPathCount;
+                return true;
             }
-            ++stats.emitted;
-
-            glm::vec3 rayOrigin = source.position;
-            glm::vec3 rayDirection{0.0f, 0.0f, -1.0f};
-            OctaveBands rayEnergy = rayInitialEnergy;
-
-            // 1. Emisija u zavisnosti od tipa izvora
-            if (source.pattern == Source::Pattern::Omni) {
-                // Tačkasti izvor: Fibonaccijeva sferna spirala (minimalna varijansa)
-                rayDirection = SampleFibonacciSphere(i, cfg.raysPerSource);
-            } else if (source.pattern == Source::Pattern::Cone) {
-                // Spot konus sa kardioidnim opadanjem ka rubu
-                float falloff = 1.0f;
-                rayDirection = SampleSpotConeWithRng(source, [&]() { return Rand(rng); }, falloff);
-                rayEnergy = rayEnergy * falloff;
-            } else if (source.pattern == Source::Pattern::Parallel) {
-                // Ravni talas: paralelne zrake sa diska aperture
-                SampleParallelRay(source, i, cfg.raysPerSource, rayOrigin, rayDirection);
-            }
-
-            AcousticRay ray(rayOrigin, rayDirection, rayEnergy);
-
-            // 2. Praćenje zrake kroz višestruke refleksije
-            for (;;) {
-                // Zaustavljanje zbog prevelikog broja odskoka
-                if (ray.bounceCount > cfg.maxBounces) {
-                    break;
-                }
-
-                // Preostala dozvoljena putanja do maxDuration
-                const float remainingDistance = prep.maxPathLength - ray.distanceTraveled;
-
-                if (remainingDistance <= 0.0f) {
-                    break;
-                }
-
-                const float maxT = std::min(remainingDistance, cfg.maxSegmentDistance);
-
-                // BVH presjek sa geometrijom scene
-                const AcousticHit hit = bvh_.Intersect(ray, cfg.rayOffset, maxT);
-                const float segment = hit.HasHit() ? hit.distance : maxT;
-
-                if (capturePath)
-                    debugSegments->push_back({ray.origin, ray.PointAt(segment), ray.bounceCount});
-
-                ++stats.segments;
-
-                // Kada je deterministicki direktni zvuk ukljucen,
-                // Monte Carlo prijemnik obradjuje samo reflektovane zrake
-                // za omnidirekcionalni izvor.
-                // Time izbjegavamo dvostruko racunanje direktnog zvuka.
-                if (!cfg.enableDirectSound ||
-                    source.pattern != Source::Pattern::Omni ||
-                    ray.bounceCount > 0) {
-                    CheckReceiver(ray, segment, prep, echogram, stats);
-                }
-
-                // Napredovanje zrake duž segmenta
-                ray.Advance(segment);
-
-                // Fizičko slabljenje u zraku duž segmenta (ISO 9613-1)
-                ray.energy = AtDistance(ray.energy, segment, prep.clampedAir);
-
-                // Ako nema presjeka sa geometrijom, zraka napušta scenu
-                if (!hit.HasHit()) {
-                    ++stats.escaped;
-                    break;
-                }
-
-                ++stats.surfaceHits;
-
-                // Ako smo dostigli maksimalan broj odskoka, završavamo
-                if (ray.bounceCount >= cfg.maxBounces) {
-                    break;
-                }
-
-                // Interakcija sa materijalom površine.
-                // Invalid ids keep GetMaterial's fallback coefficients.
-                const bool knownMaterial = hit.materialId < prep.reflectedEnergy.size();
-                const OctaveBands& reflected = knownMaterial
-                    ? prep.reflectedEnergy[hit.materialId]
-                    : prep.fallbackReflected;
-                const float scattering = knownMaterial
-                    ? prep.clampedScattering[hit.materialId]
-                    : prep.fallbackScattering;
-
-                // 1. Apsorpcija: energija se množi faktorom refleksije (1 - alpha_b)
-                ray.energy *= reflected;
-
-                // Orijentacija normale prema nailazećoj zraci
-                const glm::vec3 normal = SafeUnit(
-                    glm::dot(hit.normal, ray.direction) < 0.0f ? hit.normal : -hit.normal,
-                    {0, 1, 0}
-                );
-
-                // 2. Spekularno odbijanje: r = d - 2(d . n)n
-                const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
-
-                // 3. Difuzno rasipanje (Lambertov kosinusni zakon)
-                const bool isDiffuse = Rand(rng) < scattering;
-                const glm::vec3 nextDirection = isDiffuse
-                    ? SampleCosineHemisphere(normal, rng)
-                    : specularDir;
-
-                // 4. Ruski rulet: aktivira se tek kad energija padne ispod -60 dB (10^-6 E0)
-                // Zraka se s vjerovatnoćom p = 0.1 gasi, a preživjela skalira sa 1/(1-p)
-                // (nepristrasna ocjena bez unošenja varijanse u rane refleksije!)
-                const float currentMax = MaxEnergy(ray.energy);
-                if (currentMax < energyCutoff) {
-                    if (Rand(rng) < cfg.russianRouletteProb) {
-                        ++stats.russianRouletteKills;
-                        break;
-                    }
-                    ray.energy *= (1.0f / (1.0f - cfg.russianRouletteProb));
-                }
-
-                // Pomak ishodišta duž normale radi sprječavanja samo-presjeka
-                ray.origin += normal * cfg.rayOffset;
-                ray.SetDirection(nextDirection);
-
-                ++ray.bounceCount;
-            }
-        }
+            return false;
+        };
+        TraceScalarRange(
+            source, 0u, cfg.raysPerSource, prep, cfg, bvh_, sequentialRng, captureSerial,
+            echogram, stats, debugSegments
+        );
     }
 
     return stats;

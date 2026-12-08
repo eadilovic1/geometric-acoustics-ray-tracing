@@ -4,8 +4,13 @@
 #include "acoustics/BVH.h"
 #include "acoustics/BandpassFilter.h"
 #include "acoustics/CpuCapabilities.h"
+#include "acoustics/RoomMetrics.h"
 #include "acoustics/SimdMath.h"
 #include "acoustics/SimdRng.h"
+
+#if defined(ACOUSTICS_HAS_OPENMP)
+#include <omp.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +20,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -1659,6 +1665,336 @@ void TestBvh4DeepTreeParity() {
     Expect(parityOk, "BVH4 Intersect and IntersectAny match binary BVH across 1000 rays on 660-triangle scene");
 }
 
+bool SameTraceStats(const acoustics::TraceStats& a, const acoustics::TraceStats& b) {
+    return a.emitted == b.emitted
+        && a.segments == b.segments
+        && a.surfaceHits == b.surfaceHits
+        && a.earHits == b.earHits
+        && a.leftEarHits == b.leftEarHits
+        && a.rightEarHits == b.rightEarHits
+        && a.headOcclusions == b.headOcclusions
+        && a.escaped == b.escaped
+        && a.russianRouletteKills == b.russianRouletteKills;
+}
+
+double SumEchogramEnergy(const acoustics::Echogram& echogram) {
+    double sum = 0.0;
+    const auto accumulate = [&](const std::vector<OctaveBands>& channel) {
+        for (const OctaveBands& bin : channel) {
+            for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                sum += static_cast<double>(bin[band]);
+            }
+        }
+    };
+    accumulate(echogram.left);
+    accumulate(echogram.right);
+    return sum;
+}
+
+bool EchogramsIdentical(const acoustics::Echogram& a, const acoustics::Echogram& b) {
+    if (a.left.size() != b.left.size() || a.right.size() != b.right.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.left.size(); ++i) {
+        for (size_t band = 0; band < OctaveBands::Count; ++band) {
+            if (a.left[i][band] != b.left[i][band] || a.right[i][band] != b.right[i][band]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void TestOpenMPRayDistribution() {
+#if !defined(ACOUSTICS_HAS_OPENMP)
+    std::cout << "SKIP OpenMP ray distribution (ACOUSTICS_HAS_OPENMP is off)\n";
+    return;
+#else
+    std::cout << "OpenMP _OPENMP=" << _OPENMP
+              << " max_threads=" << omp_get_max_threads() << "\n";
+
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    const uint32_t wall = materials.GetMaterialId("Uniform02");
+    AcousticSceneGeometry geom;
+    geom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, wall, wall, wall, {0.0f, 1.5f, 0.0f});
+    geom.Finalize();
+    BVH bvh;
+    bvh.Build(geom);
+    const acoustics::Simulator simulator(bvh, materials);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {0.0f, 1.5f, 0.5f};
+    listener.headShadow = true;
+
+    acoustics::Source omni;
+    omni.pattern = acoustics::Source::Pattern::Omni;
+    omni.position = {0.0f, 1.5f, -1.5f};
+    omni.power = OctaveBands(3.0f);
+
+    const auto run = [&](acoustics::Settings settings, const std::vector<acoustics::Source>& sources,
+                          std::vector<acoustics::RayDebugSegment>* debug = nullptr) {
+        acoustics::Echogram echogram(settings.maxDuration);
+        const acoustics::TraceStats stats = simulator.Run(sources, listener, echogram, settings, debug);
+        return std::tuple<acoustics::TraceStats, acoustics::Echogram, int>{
+            stats, std::move(echogram), simulator.LastActiveThreads()
+        };
+    };
+
+    acoustics::Settings serialCfg;
+    serialCfg.raysPerSource = 1500u;
+    serialCfg.maxBounces = 12u;
+    serialCfg.maxDuration = 0.4f;
+    serialCfg.randomSeed = 42u;
+    serialCfg.backend = acoustics::ExecutionBackend::Serial;
+    serialCfg.SetAirConditions({});
+    serialCfg.enableOpenMP = false;
+
+    const auto serialA = run(serialCfg, {omni});
+    const auto serialB = run(serialCfg, {omni});
+    Expect(SameTraceStats(std::get<0>(serialA), std::get<0>(serialB))
+               && EchogramsIdentical(std::get<1>(serialA), std::get<1>(serialB))
+               && std::get<2>(serialA) == 1,
+           "Serial without OpenMP stays repeatable on one thread");
+
+    acoustics::Settings sseCfg = serialCfg;
+    sseCfg.backend = acoustics::ExecutionBackend::Sse2;
+    const auto sseA = run(sseCfg, {omni});
+    const auto sseB = run(sseCfg, {omni});
+    Expect(SameTraceStats(std::get<0>(sseA), std::get<0>(sseB))
+               && EchogramsIdentical(std::get<1>(sseA), std::get<1>(sseB)),
+           "SSE2 without OpenMP stays repeatable");
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        acoustics::Settings avxCfg = serialCfg;
+        avxCfg.backend = acoustics::ExecutionBackend::Avx2;
+        const auto avxA = run(avxCfg, {omni});
+        const auto avxB = run(avxCfg, {omni});
+        Expect(SameTraceStats(std::get<0>(avxA), std::get<0>(avxB))
+                   && EchogramsIdentical(std::get<1>(avxA), std::get<1>(avxB)),
+               "AVX2 without OpenMP stays repeatable");
+    }
+
+    const int threadCounts[] = {1, 2, 4, 8, 16};
+    const uint32_t rayCounts[] = {1u, 7u, 8u, 9u, 17u, 1003u};
+    const acoustics::ExecutionBackend backends[] = {
+        acoustics::ExecutionBackend::Serial,
+        acoustics::ExecutionBackend::Sse2,
+        acoustics::ExecutionBackend::Avx2
+    };
+
+    for (acoustics::ExecutionBackend backend : backends) {
+        if (backend == acoustics::ExecutionBackend::Avx2 && !acoustics::CpuSupportsAvx2AndFma()) {
+            continue;
+        }
+        const char* name = acoustics::ExecutionBackendName(backend);
+        acoustics::Settings base = serialCfg;
+        base.backend = backend;
+        base.enableOpenMP = true;
+        base.workSchedule = acoustics::WorkSchedule::Static;
+        base.raysPerSource = 1003u;
+
+        acoustics::Settings one = base;
+        one.numThreads = 1;
+        const auto reference = run(one, {omni});
+        Expect(std::get<0>(reference).emitted == 1003u && std::get<2>(reference) == 1,
+               std::string(name) + " OpenMP 1 thread traces every ray once");
+
+        for (uint32_t rays : rayCounts) {
+            acoustics::Settings cfg = base;
+            cfg.raysPerSource = rays;
+            cfg.numThreads = 16;
+            const auto once = run(cfg, {omni});
+            const auto twice = run(cfg, {omni});
+            Expect(std::get<0>(once).emitted == rays
+                       && SameTraceStats(std::get<0>(once), std::get<0>(twice))
+                       && EchogramsIdentical(std::get<1>(once), std::get<1>(twice))
+                       && std::get<2>(once) == 16,
+                   std::string(name) + " OpenMP 16 threads covers N=" + std::to_string(rays) + " exactly and repeats");
+        }
+
+        for (int threads : threadCounts) {
+            acoustics::Settings cfg = base;
+            cfg.numThreads = threads;
+            std::vector<acoustics::RayDebugSegment> debug;
+            const auto result = run(cfg, {omni}, &debug);
+            Expect(std::get<2>(result) == threads
+                       && SameTraceStats(std::get<0>(result), std::get<0>(reference))
+                       && std::abs(SumEchogramEnergy(std::get<1>(result)) - SumEchogramEnergy(std::get<1>(reference)))
+                              <= 1e-4
+                       && !debug.empty(),
+                   std::string(name) + " OpenMP static " + std::to_string(threads)
+                       + " threads matches the 1-thread OpenMP result");
+        }
+
+        for (acoustics::WorkSchedule schedule : {acoustics::WorkSchedule::Dynamic, acoustics::WorkSchedule::Guided}) {
+            acoustics::Settings cfg = base;
+            cfg.numThreads = 8;
+            cfg.workSchedule = schedule;
+            cfg.parallelChunkSize = 64u;
+            const auto result = run(cfg, {omni});
+            const double energyDelta = std::abs(
+                SumEchogramEnergy(std::get<1>(result)) - SumEchogramEnergy(std::get<1>(reference))
+            );
+            Expect(std::get<2>(result) == 8
+                       && SameTraceStats(std::get<0>(result), std::get<0>(reference))
+                       && energyDelta <= 1e-3,
+                   std::string(name) + std::string(schedule == acoustics::WorkSchedule::Dynamic
+                       ? " dynamic"
+                       : " guided")
+                       + " schedule matches static OpenMP stats");
+        }
+
+        if (backend != acoustics::ExecutionBackend::Serial) {
+            acoustics::Settings plain = base;
+            plain.enableOpenMP = false;
+            plain.raysPerSource = 1003u;
+            const auto native = run(plain, {omni});
+            const double nativeEnergy = SumEchogramEnergy(std::get<1>(native));
+            const double openMpEnergy = SumEchogramEnergy(std::get<1>(reference));
+            const double scale = std::max(1.0, std::abs(nativeEnergy));
+            Expect(SameTraceStats(std::get<0>(native), std::get<0>(reference))
+                       && std::abs(nativeEnergy - openMpEnergy) / scale <= 1e-5,
+                   std::string(name) + " OpenMP matches the existing kernel without OpenMP");
+        }
+    }
+
+    acoustics::Settings directCfg = serialCfg;
+    directCfg.enableDirectSound = true;
+    directCfg.raysPerSource = 128u;
+    directCfg.maxBounces = 0u;
+    directCfg.maxDuration = 0.1f;
+    directCfg.airAbsorption = OctaveBands::Zero();
+    directCfg.enableOpenMP = false;
+    acoustics::Receiver directListener;
+    directListener.headCenter = {0.0f, 1.5f, 0.0f};
+    directListener.headShadow = true;
+    acoustics::Source directSource;
+    directSource.pattern = acoustics::Source::Pattern::Omni;
+    directSource.position = {2.0f, 1.5f, 0.0f};
+    directSource.power = OctaveBands(1.0f);
+
+    const auto runDirect = [&](acoustics::Settings settings) {
+        acoustics::Echogram echogram(settings.maxDuration);
+        const acoustics::TraceStats stats =
+            simulator.Run({directSource}, directListener, echogram, settings, nullptr);
+        return std::tuple<acoustics::TraceStats, acoustics::Echogram, int>{
+            stats, std::move(echogram), simulator.LastActiveThreads()
+        };
+    };
+
+    const auto directSerial = runDirect(directCfg);
+    directCfg.enableOpenMP = true;
+    directCfg.numThreads = 5;
+    directCfg.workSchedule = acoustics::WorkSchedule::Static;
+    const auto directParallel = runDirect(directCfg);
+    double leftEnergy = 0.0;
+    double rightEnergy = 0.0;
+    for (const OctaveBands& bin : std::get<1>(directParallel).left) {
+        leftEnergy += static_cast<double>(bin[3]);
+    }
+    for (const OctaveBands& bin : std::get<1>(directParallel).right) {
+        rightEnergy += static_cast<double>(bin[3]);
+    }
+    Expect(EchogramsIdentical(std::get<1>(directSerial), std::get<1>(directParallel))
+               && std::get<0>(directParallel).emitted == 128u
+               && std::get<0>(directParallel).earHits == std::get<0>(directSerial).earHits
+               && leftEnergy > 0.0 && rightEnergy > leftEnergy
+               && std::get<2>(directParallel) == 5,
+           "Direct sound is deposited once per source and matches Serial under OpenMP");
+
+    acoustics::Source second = directSource;
+    second.position = {-1.5f, 1.5f, 0.4f};
+    directCfg.numThreads = 4;
+    acoustics::Echogram twoSources(directCfg.maxDuration);
+    const acoustics::TraceStats twoStats =
+        simulator.Run({directSource, second}, directListener, twoSources, directCfg, nullptr);
+    acoustics::Echogram firstOnly(directCfg.maxDuration);
+    acoustics::Echogram secondOnly(directCfg.maxDuration);
+    simulator.Run({directSource}, directListener, firstOnly, directCfg, nullptr);
+    simulator.Run({second}, directListener, secondOnly, directCfg, nullptr);
+    firstOnly.MergeFrom(secondOnly);
+    Expect(twoStats.emitted == 256u && EchogramsIdentical(twoSources, firstOnly),
+           "Two sources deposit direct sound once each, not once per ray");
+
+    AcousticMaterialLibrary diffuseMaterials;
+    const auto diffuseId = diffuseMaterials.RegisterMaterial({"OpenMP diffuse", OctaveBands(0.2f), 1.0f});
+    AcousticSceneGeometry diffuseRoom;
+    diffuseRoom.AddShoeboxRoom({10.0f, 3.0f, 8.0f}, diffuseId, diffuseId, diffuseId, {0.0f, 1.5f, 0.0f});
+    const double eyring = diffuseRoom.CalculateEyringRT60(3, diffuseMaterials);
+    const double sabine = diffuseRoom.CalculateSabineRT60(3, diffuseMaterials);
+    diffuseRoom.Finalize();
+    BVH diffuseBvh;
+    diffuseBvh.Build(diffuseRoom);
+    const acoustics::Simulator diffuseSim(diffuseBvh, diffuseMaterials);
+
+    acoustics::Settings physical;
+    physical.raysPerSource = 64000u;
+    physical.maxBounces = 40u;
+    physical.maxDuration = 1.5f;
+    physical.randomSeed = 42u;
+    physical.airAbsorption = OctaveBands::Zero();
+    physical.backend = acoustics::ExecutionBackend::Serial;
+    physical.enableOpenMP = false;
+    acoustics::Receiver diffuseListener;
+    diffuseListener.headCenter = {0.0f, 1.5f, 0.5f};
+    diffuseListener.headShadow = false;
+    acoustics::Source diffuseSource;
+    diffuseSource.position = {0.0f, 1.5f, -1.5f};
+    diffuseSource.power = OctaveBands(1.0f);
+
+    const auto runPhysical = [&](acoustics::Settings settings) {
+        acoustics::Echogram echogram(settings.maxDuration);
+        const acoustics::TraceStats stats =
+            diffuseSim.Run({diffuseSource}, diffuseListener, echogram, settings, nullptr);
+        const acoustics::RoomMetricsResult metrics = acoustics::RoomMetrics::Compute(echogram);
+        return std::tuple<acoustics::TraceStats, double, acoustics::ScalarMetric>{
+            stats, SumEchogramEnergy(echogram), metrics.left.bands[3].rt60FromT30
+        };
+    };
+
+    const auto physicalSerial = runPhysical(physical);
+    physical.enableOpenMP = true;
+    physical.numThreads = 4;
+    physical.workSchedule = acoustics::WorkSchedule::Static;
+    const auto physicalScalar = runPhysical(physical);
+    const double serialEnergy = std::get<1>(physicalSerial);
+    const double scalarEnergy = std::get<1>(physicalScalar);
+    Expect(std::get<0>(physicalScalar).emitted == 64000u
+               && std::isfinite(scalarEnergy) && scalarEnergy > 0.0
+               && serialEnergy > 0.0
+               && std::abs(scalarEnergy - serialEnergy) / serialEnergy < 0.25,
+           "Scalar OpenMP energy stays in the same physical range as Serial");
+
+    const acoustics::ScalarMetric serialRt60 = std::get<2>(physicalSerial);
+    const acoustics::ScalarMetric scalarRt60 = std::get<2>(physicalScalar);
+    std::cout << "  OpenMP physical RT60 serial="
+              << (serialRt60.IsValid() ? serialRt60.value : -1.0)
+              << " scalar4=" << (scalarRt60.IsValid() ? scalarRt60.value : -1.0)
+              << " Eyring=" << eyring << " Sabine=" << sabine << "\n";
+    Expect(serialRt60.IsValid() && scalarRt60.IsValid()
+               && scalarRt60.value >= eyring * 0.75 && scalarRt60.value <= sabine * 1.25
+               && std::abs(scalarRt60.value - serialRt60.value) < 0.15,
+           "Scalar OpenMP 1 kHz RT60 stays near Serial and the diffuse-room references");
+
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        physical.backend = acoustics::ExecutionBackend::Avx2;
+        physical.enableOpenMP = false;
+        const auto avxNative = runPhysical(physical);
+        physical.enableOpenMP = true;
+        physical.numThreads = 8;
+        const auto avxParallel = runPhysical(physical);
+        const double avxScale = std::max(1.0, std::abs(std::get<1>(avxNative)));
+        Expect(SameTraceStats(std::get<0>(avxNative), std::get<0>(avxParallel))
+                   && std::abs(std::get<1>(avxNative) - std::get<1>(avxParallel)) / avxScale <= 1e-4
+                   && diffuseSim.LastActiveThreads() == 8,
+               "AVX2 OpenMP keeps the native kernel statistics and energy");
+        const acoustics::ScalarMetric avxRt60 = std::get<2>(avxParallel);
+        Expect(avxRt60.IsValid() && avxRt60.value >= eyring * 0.75 && avxRt60.value <= sabine * 1.25,
+               "AVX2 OpenMP 1 kHz RT60 stays between the diffuse-room references");
+    }
+#endif
+}
+
 } // namespace
 
 int main() {
@@ -1693,6 +2029,7 @@ int main() {
     TestBvh4DeepTreeParity();
     TestSimdRngAndAvx2RayBatch();
     TestAvx2RayRegeneration();
+    TestOpenMPRayDistribution();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

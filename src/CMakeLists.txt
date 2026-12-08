@@ -194,6 +194,18 @@ if(ACOUSTICS_MSVC_OB2)
     endif()
 endif()
 
+# Optional OpenMP. OFF leaves the acoustic library unchanged. ON links
+# OpenMP::OpenMP_CXX and defines ACOUSTICS_HAS_OPENMP for the ray scheduler.
+# ISA flags, /fp:precise and /Ob2 are not modified here.
+option(ACOUSTICS_ENABLE_OPENMP "Enable optional OpenMP ray tracing" OFF)
+
+if(ACOUSTICS_ENABLE_OPENMP)
+    find_package(OpenMP REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+    target_compile_definitions(${PROJECT_NAME} PUBLIC ACOUSTICS_HAS_OPENMP=1)
+    message(STATUS "OpenMP ray tracing enabled (${OpenMP_CXX_FLAGS})")
+endif()
+
 # /arch:AVX2 stays on this file alone. /Ob2 is appended here so the later
 # O1 source-file options cannot replace the architecture flag.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i686|x86" AND MSVC AND ACOUSTICS_MSVC_OB2)
