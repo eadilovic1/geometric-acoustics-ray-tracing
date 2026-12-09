@@ -1,0 +1,101 @@
+\begin{longtable}{@{}lrrrrr@{}}
+\caption{Medijane trasiranja bez OpenMP-a i relativna poređenja}\label{tab:sse-rates}\\
+\toprule
+Zrake i backend & ms & zraka/s & $S_S$ & $S_{SSE2}$ & $\Delta t$ (\%) \\
+\midrule
+\endfirsthead
+\toprule
+Zrake i backend & ms & zraka/s & $S_S$ & $S_{SSE2}$ & $\Delta t$ (\%) \\
+\midrule
+\endhead
+50000 Serial & 833{,}57 & 59983 & 1{,}00 & 0{,}55 & -81{,}74 \\
+50000 SSE2 original & 458{,}66 & 109012 & 1{,}82 & 1{,}00 & 0{,}00 \\
+50000 SSE2 optimizovan & 307{,}99 & 162341 & 2{,}71 & 1{,}49 & 32{,}85 \\
+100000 Serial & 2031{,}31 & 49229 & 1{,}00 & 0{,}67 & -49{,}13 \\
+100000 SSE2 original & 1362{,}14 & 73414 & 1{,}49 & 1{,}00 & 0{,}00 \\
+100000 SSE2 optimizovan & 668{,}77 & 149528 & 3{,}04 & 2{,}04 & 50{,}90 \\
+250000 Serial & 4775{,}63 & 52349 & 1{,}00 & 0{,}59 & -68{,}46 \\
+250000 SSE2 original & 2834{,}89 & 88187 & 1{,}68 & 1{,}00 & 0{,}00 \\
+250000 SSE2 optimizovan & 1702{,}52 & 146841 & 2{,}81 & 1{,}67 & 39{,}94 \\
+500000 Serial & 6376{,}04 & 78419 & 1{,}00 & 0{,}70 & -43{,}28 \\
+500000 SSE2 original & 4449{,}95 & 112361 & 1{,}43 & 1{,}00 & 0{,}00 \\
+500000 SSE2 optimizovan & 3240{,}08 & 154317 & 1{,}97 & 1{,}37 & 27{,}19 \\
+1000000 Serial & 12817{,}24 & 78020 & 1{,}00 & 0{,}86 & -16{,}49 \\
+1000000 SSE2 original & 11002{,}62 & 90887 & 1{,}16 & 1{,}00 & 0{,}00 \\
+1000000 SSE2 optimizovan & 8747{,}30 & 114321 & 1{,}47 & 1{,}26 & 20{,}50 \\
+\bottomrule
+\end{longtable}
+\begin{longtable}{@{}lrrrr@{}}
+\caption{Rasipanje pet ponavljanja, vremena u ms}\label{tab:sse-stats}\\
+\toprule
+Zrake i backend & Prosjek & St. dev. & Minimum & Maksimum \\
+\midrule
+\endfirsthead
+\toprule
+Zrake i backend & Prosjek & St. dev. & Minimum & Maksimum \\
+\midrule
+\endhead
+50000 serial & 840{,}49 & 181{,}66 & 665{,}74 & 1134{,}59 \\
+50000 original & 474{,}29 & 41{,}80 & 439{,}17 & 545{,}85 \\
+50000 optimized & 320{,}90 & 24{,}78 & 298{,}74 & 349{,}58 \\
+100000 serial & 2063{,}58 & 465{,}81 & 1668{,}15 & 2809{,}67 \\
+100000 original & 1407{,}94 & 173{,}52 & 1287{,}60 & 1713{,}02 \\
+100000 optimized & 696{,}39 & 70{,}01 & 628{,}57 & 774{,}14 \\
+250000 serial & 4522{,}86 & 612{,}34 & 3657{,}36 & 5082{,}74 \\
+250000 original & 3060{,}58 & 474{,}28 & 2554{,}98 & 3691{,}21 \\
+250000 optimized & 1724{,}76 & 135{,}08 & 1530{,}19 & 1890{,}88 \\
+500000 serial & 6551{,}45 & 482{,}06 & 6190{,}67 & 7391{,}67 \\
+500000 original & 4457{,}73 & 233{,}07 & 4164{,}57 & 4767{,}71 \\
+500000 optimized & 3299{,}21 & 211{,}18 & 3132{,}84 & 3643{,}97 \\
+1000000 serial & 12755{,}22 & 761{,}76 & 12042{,}58 & 13896{,}04 \\
+1000000 original & 10935{,}20 & 1677{,}29 & 8848{,}99 & 13450{,}11 \\
+1000000 optimized & 9398{,}34 & 1499{,}70 & 7982{,}49 & 11847{,}93 \\
+\bottomrule
+\end{longtable}
+\begin{longtable}{@{}lr@{}}
+\caption{Ablacije i uparena kontrola, medijane u ms}\label{tab:sse-ablation}\\
+\toprule
+Varijanta & Medijana \\
+\midrule
+\endfirsthead
+\toprule
+Varijanta & Medijana \\
+\midrule
+\endhead
+acoustic medium & 656{,}60 \\
+acoustic room & 944{,}74 \\
+geometry medium & 671{,}15 \\
+geometry room & 818{,}59 \\
+optimized medium & 674{,}02 \\
+optimized partial & 8{,}73 \\
+optimized room & 744{,}38 \\
+original medium & 633{,}21 \\
+original partial & 9{,}80 \\
+original room & 906{,}73 \\
+packet partial & 6{,}22 \\
+packet room & 650{,}36 \\
+medium original & 673{,}94 \\
+medium packet & 678{,}05 \\
+optimized 1 & 784{,}07 \\
+optimized 2 & 669{,}65 \\
+original 0 & 829{,}31 \\
+original 3 & 838{,}06 \\
+\bottomrule
+\end{longtable}
+\begin{longtable}{@{}lrrrr@{}}
+\caption{Softverski brojači, 50.000 zraka}\label{tab:sse-profile}\\
+\toprule
+Mod & BVH4 čvorovi & Paketi troug. & Parovi 4 zr. & Pozivi slabljenja \\
+\midrule
+\endfirsthead
+\toprule
+Mod & BVH4 čvorovi & Paketi troug. & Parovi 4 zr. & Pozivi slabljenja \\
+\midrule
+\endhead
+acoustic & 5083219 & 3585160 & 0 & 2491911 \\
+geometry & 5083219 & 3585160 & 0 & 2541911 \\
+optimized & 5083219 & 3585160 & 0 & 2491911 \\
+original & 5083219 & 3585160 & 0 & 2541911 \\
+packet & 0 & 0 & 30501324 & 2491911 \\
+\bottomrule
+\end{longtable}

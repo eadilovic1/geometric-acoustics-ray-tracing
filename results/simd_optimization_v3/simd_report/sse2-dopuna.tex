@@ -1,0 +1,87 @@
+\section{Optimizacija SSE2 geometrije i akustike}
+Slika~\ref{fig:sse2-trace} prikazuje lokalnu seriju od pet veličina.
+Tabela~\ref{tab:sse-rates} prikazuje propusnost, tabela~\ref{tab:sse-stats}
+rasipanje, tabela~\ref{tab:sse-ablation} pojedinačne izmjene, a
+tabela~\ref{tab:sse-profile} softverske brojače.
+Prag od 12 trouglova ograničava SSE2 na potvrđenu malu scenu:
+svaka traka ispituje sve trouglove, a akustički dio obrađuje zraku
+po zraku. Prag od 24 je izmjeren za AVX2 na dvije male topologije
+i ne prenosi se na SSE2 bez zasebnog mjerenja međupragova.
+
+Originalni SSE2 pri milion zraka na ovom procesoru ima
+$1{,}16\times$ prema Serialu.
+Završni SSE2 postiže $1{,}47\times$ prema
+Serialu i $1{,}26\times$ prema
+originalnom SSE2. Medijana SSE2 vremena smanjena je za
+20{,}50\%.
+Smanjenje medijane prema originalnom SSE2 kroz pet veličina iznosi
+od 20{,}50\%
+do 50{,}90\%.
+U dodatnom ABBA poređenju sa 100.000 zraka, zajedničke medijane dva
+bloka po varijanti su 833{,}69 ms za original i
+688{,}12 ms za optimizovani SSE2. Jednonitni brojači i kontrolne sume su identični.
+
+\paragraph{Doprinos pojedinačnih izmjena.}
+U ablacijskoj seriji medijana originalnog SSE2 je 906{,}73 ms,
+akustičke pripreme 944{,}74 ms, kraćeg izlaza geometrije
+818{,}59 ms, kombinacije bez pakovanja zraka
+744{,}38 ms i punog direktnog paketa
+650{,}36 ms. Razlike iz pojedinačnih serija ne mogu se
+sabirati zbog interakcije optimizacija i rasipanja vremena.
+Završna varijanta koristi direktni paket samo na maloj geometriji.
+Na 768 trouglova kombinacija bez paketa u ablacijskoj seriji ima
+674{,}02 ms prema
+633{,}21 ms za originalni BVH4
+radnik. Na takvoj geometriji zadržan je originalni radnik.
+
+\paragraph{Popunjenost i preostali trošak.}
+U instrumentiranom originalu geometrija iznosi 32{,}76\%
+vremena radnika, slabljenje 13{,}86\%, a prijemnik
+10{,}81\%. Vremenski brojači imaju mjerni trošak.
+Funkcija \texttt{Exp4} je umetnuta u tijelo
+\texttt{AttenuateSse2}; sam poziv slabljenja postoji u originalnom radniku.
+Kraći geometrijski izlaz smanjuje broj skalarnih operacija u
+specijalizaciji BVH4. Pristupi steku i odvojeni pozivi postoje i dalje;
+brojevi u \texttt{assembly-counts.csv} su statički i ne predstavljaju
+broj promašaja predmemorije niti preljeva registara. U glavnom simbolu
+paketnog radnika je 576 packed i 421 skalarnih FP mnemonika na
+XMM operandima. Skalarni čine 42{,}23\%
+ovog statičkog podskupa instrukcija. Od
+637500 akustičkih koraka u paketnom testu
+98{,}71\% ima četiri aktivne trake, a prosjek je
+3{,}99. Preostali prijemnik, RNG i prijelazi AoS--SoA
+ograničavaju prednost. Širi paketni obilazak većih scena nije opravdan
+samo na osnovu rezultata u prostoriji s 12 trouglova.
+
+\paragraph{Provjera.}
+Projektni objekti na SSE2 putanji nemaju AVX, AVX2 ni FMA.
+Izolovani AVX2 objekt ima 693 FMA mnemonika i služi
+za provjeru detekcije. \texttt{AcousticsStepTests} i
+\texttt{AcousticsValidationTests --backend all} prolaze.
+
+Slika~\ref{fig:sse2-profile} poredi instrumentirano vrijeme originalnog
+SSE2 radnika i paketa. Geometrijski korak pada sa
+320{,}58 na
+182{,}52 ms, uz pad broja ulazaka u geometrijski
+mjereni dio sa 2541777 na 637500.
+Zbog promjene broja mjerenih poziva, ta vremena opisuju profil s
+instrumentalizacijom. Kod paketa mjerač energije obuhvata i množenje
+refleksije. Oko 33\% instrumentiranog vremena originalnog SSE2
+pripada geometriji. Ako se mijenja samo taj dio, Amdahlova granica prema
+originalnom SSE2 je približno $1{,}49\times$ u tom uzorku.
+AVX2 može ubrzati i veći dio akustike jer održava osam zraka u istom
+akustičkom proračunu. Tabela~\ref{tab:simd-matched} pokazuje razliku
+na istim ulazima u završnoj seriji.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=0.82\linewidth]{sse2-profil.png}
+\caption{Softverski profil SSE2 prije i poslije pakovanja, 50.000 zraka.}\label{fig:sse2-profile}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{sse2-dopuna.png}
+\caption{Zasebna SSE2 serija na istom lokalnom procesoru, bez OpenMP-a.}\label{fig:sse2-trace}
+\end{figure}
+
+Samostalni tehnički izvještaj, sve tabele i sirova mjerenja su u
+\texttt{sse2\_optimization} unutar rezultata projekta.

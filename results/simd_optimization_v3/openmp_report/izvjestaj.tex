@@ -10,10 +10,16 @@
 \begin{document}
 \maketitle
 
-\section{Metodologija}
+\section{Uvod i cilj}
+Nezavisne zrake daju prirodnu jedinicu za paralelizaciju.
+Cilj evaluacije je izmjeriti dobit raspodjele rada na više niti
+uz isti geometrijski i akustički model.
 
-Konačni v3 AVX2 iz izvještaja o vektorizaciji koristi se kao jednonitna
-osnova hibridnog mjerenja. Mjerenja su izvedena na Intel Core i5-1035G1
+\section{Polazni backendovi i metodologija}
+
+Polazne putanje su optimizovani Serial, konačni SSE2 i konačni AVX2.
+SSE2 i AVX2 koriste direktne pakete od četiri i osam zraka na malim
+scenama, a BVH4 na većim. Mjerenja su izvedena na Intel Core i5-1035G1
 sa četiri fizička jezgra i osam logičkih niti, Windows build 26300,
 GCC 16.2.0, GNU OpenMP i \texttt{-O3 -DNDEBUG}.
 Rezultati ranijeg izvještaja o AMD Ryzen 7 5700U,
@@ -21,9 +27,13 @@ uključujući navedenih $10{,}12\times$ za AVX2 i OpenMP na 500.000 zraka,
 pripadaju drugom računaru. U ovom izvještaju omjeri koriste isključivo
 lokalna vremena.
 
-Matrica od 50.000 zraka koristi scalar i konačni AVX2 s jednom, dvije,
+Matrice od 50.000 zraka koriste Scalar, SSE2 i AVX2 s jednom, dvije,
 četiri i osam niti za rasporede static, dynamic i guided, uz po jedno
-zagrijavanje i pet mjerenja. Dodatnih 250.000 zraka mjeri isti room,
+zagrijavanje i pet mjerenja. Scalar i AVX2 su iz postojeće lokalne
+serije. SSE2 ima novu matricu i vlastite jednonitne kontrole.
+Za izvedbe iz ranije serije, omjeri skaliranja na 50.000 koriste
+isključivo odgovarajuću OpenMP kontrolu sa jednom niti.
+Zajednička nova serija od 250.000 zraka mjeri istu prostoriju,
 seed 42, isti materijal, parametre prijemnika i iste fizičke granice.
 Na toj veličini porede se izvorni jednonitni backendovi i guided s osam
 niti, uz zasebne faze geometrije, BVH-a, trasiranja, RIR-a i konvolucije.
@@ -36,6 +46,10 @@ Postojeći raspoređivač dijeli indekse zraka na blokove. Radnici čitaju
 istu BVH strukturu i materijale, a zapisuju u lokalne echograme i lokalne
 brojače. Nakon završetka radnika, postojeća redukcija sabira rezultate.
 Proračun determinističkog direktnog zvuka ide jednom po izvoru.
+Static svim nitima dodjeljuje uzastopne raspone od približno
+$\lceil R/p\rceil$ zraka. Dynamic dodjeljuje raspoloživim nitima
+blokove od 256 zraka. Guided koristi iste osnovne blokove, uz veće
+grupe blokova na početku i manje pri završetku raspodjele.
 Slučajne vrijednosti radnika zavise od indeksa zrake. Kod dynamic i
 guided rasporeda raspored sabiranja može promijeniti posljednje bitove
 energije, što se provjerava pri svakom mjerenju. Scalar OpenMP i obični
@@ -46,22 +60,46 @@ Neka je $T_{b,p}$ vrijeme OpenMP backenda $b$ s $p$ niti, $T_{b,n}$ vrijeme
 istog backenda bez OpenMP-a, a $T_{S,n}$ izvorni Serial.
 Doprinos raspodjele u odnosu na jednu OpenMP nit je $S_1=T_{b,1}/T_{b,p}$.
 Efikasnost po niti je $E=S_1/p$. Ubrzanje u odnosu na izvorni backend
-iznosi $S_{native}=T_{b,n}/T_{b,p}$. Za AVX2, kombinovano ubrzanje je
+iznosi $S_{native}=T_{b,n}/T_{b,p}$. Za SSE2 i AVX2, kombinovano ubrzanje je
 $S_S=T_{S,n}/T_{b,p}$. Samostalni doprinos SIMD-a iznosi
-$T_{S,n}/T_{AVX2,n}$. Umnožak doprinosa SIMD-a i odgovarajućeg
+$T_{S,n}/T_{b,n}$. Umnožak doprinosa SIMD-a i odgovarajućeg
 $S_{native}$ daje kombinovani omjer na istom ulazu.
+
+\section{Skaliranje Scalar i AVX2 radnika}
+Slika~\ref{fig:omp-old} i tabela~\ref{tab:omp-old} prikazuju
+Scalar i AVX2 matrice iz iste prethodne lokalne serije.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{scaling.png}
-\caption{Lokalna OpenMP matrica, medijana trasiranja za 50.000 zraka.}
+\caption{Scalar i AVX2 matrice na 50.000 zraka.}\label{fig:omp-old}
 \end{figure}
 
+\section{SSE2 skaliranje i ukupni doprinos paralelizacije}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{sse2-scaling.png}
+\caption{SSE2 vrijeme i paralelna efikasnost po rasporedu.}\label{fig:sse2-scaling}
+\end{figure}
+\begin{figure}[htbp]
+\centering\includegraphics[width=0.86\linewidth]{matched250.png}
+\caption{Jednonitne i hibridne putanje iz jedne završne serije.}\label{fig:omp-matched}
+\end{figure}
+\input{sse2-nalazi.tex}
+
 \section{Validacija i zaključak}
-\input{findings.tex}
+Testovi raspodjele uključuju jednonitni i višenitni SSE2, nepotpune
+raspone i poređenje brojača, echograma i ukupne energije. Svaka nit
+priprema svoj SSE2 paket u privatnoj radnoj memoriji, dijeli samo
+čitljivu geometriju i upisuje u svoj echogram. Rezultati se sabiraju
+nakon završetka radnika. Podudarnost brojača i greška zbira energije
+u novoj matrici provjerene su za sva tri rasporeda.
+Na većem problemu, udio RIR-a, konvolucije i ostalih nepodijeljenih
+faza ograničava ukupnu dobit i kad se vrijeme trasiranja znatno smanji.
+
 
 \appendix
 \section{Tabele paralelne i hibridne evaluacije}
-\input{tables.tex}
+\input{history-matrix.tex}
+\input{sse2-tabele.tex}
 
 \section{Priloženi podaci}
 Pojedinačna mjerenja, konkretne naredbe i broj korištenih niti su u mapi
@@ -69,4 +107,8 @@ Pojedinačna mjerenja, konkretne naredbe i broj korištenih niti su u mapi
 efikasnost i odvojene referentne omjere. U nadređenoj mapi su
 \texttt{summary.csv}, skripta za reprodukciju i logovi provjere
 fizičkih svojstava i raspodjele rada.
+Nova serija je u \texttt{results/sse2\_optimization}; datoteke
+\texttt{openmp50}, \texttt{matched250}, \texttt{hybrid-summary.csv}
+i \texttt{openmp-parity.csv} sadrže uzorke, komande, statistiku
+i provjeru ponovljivosti.
 \end{document}

@@ -1,0 +1,16 @@
+[
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\src\\AcousticsSerialBench.exe",
+  "--variant",
+  "sse2",
+  "--rays",
+  "500000",
+  "--warmup",
+  "1",
+  "--repeats",
+  "5",
+  "--no-audio",
+  "--csv",
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\sse2_optimization\\final\\500000-optimized.csv",
+  "--sse2-mode",
+  "packet"
+]

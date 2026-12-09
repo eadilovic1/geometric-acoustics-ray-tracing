@@ -1,0 +1,25 @@
+Reference: 99fcdbe
+Intel(R) Core(TM) i5-1035G1 CPU @ 1.00GHz
+Windows build 10.0.26300.0
+Logical processors: 8; physical cores: 4
+g++.exe (Rev4, Built by MSYS2 project) 16.2.0
+cmake version 4.4.4
+ACOUSTICS_ENABLE_OPENMP:BOOL=ON
+ACOUSTICS_ENABLE_SIMD_PROFILE:BOOL=OFF
+CMAKE_BUILD_TYPE:STRING=Release
+CMAKE_CXX_COMPILER:FILEPATH=C:/msys64/ucrt64/bin/c++.exe
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CXX_FLAGS = -O3 -DNDEBUG -fopenmp
+# Custom options: src/CMakeFiles/RendererLib.dir/opengl/acoustics/BVH.cpp.obj_OPTIONS = -march=x86-64;-mno-sse3;-mno-avx;-mno-fma
+# Custom options: src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulation.cpp.obj_OPTIONS = -march=x86-64;-mno-sse3;-mno-avx;-mno-fma
+# Custom options: src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulationAVX2.cpp.obj_OPTIONS = -mavx2;-mfma
+OpenMP scheduling disabled for all performance runs.
+
+Hash                                                             Path
+----                                                             ----
+2C4A4DCBD0F6BA70B4CDBFD0A8D369C83927148AE01544CC7FA66237EFEBD2A5 C:\Users\lamij\geometric-acoustics-ray-tracing\build\simd-baseline\sse2-control\AcousticsSerialBench.exe
+777160176033324A27003CA6177CB7515182E23E4DDCA8070C9CFBDABF7BE706 C:\Users\lamij\geometric-acoustics-ray-tracing\build\simd-baseline\src\AcousticsSerialBench.exe
+
+
+
+Selected SSE2 implementation: 18bfa14

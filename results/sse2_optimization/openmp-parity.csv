@@ -1,0 +1,14 @@
+series,case,same_counts,absolute_energy_difference
+openmp50,sse2-static-1,True,0.0
+openmp50,sse2-static-2,True,0.0
+openmp50,sse2-static-4,True,0.0
+openmp50,sse2-static-8,True,0.0
+openmp50,sse2-dynamic-1,True,0.0
+openmp50,sse2-dynamic-2,True,0.0
+openmp50,sse2-dynamic-4,True,0.0
+openmp50,sse2-dynamic-8,True,0.0
+openmp50,sse2-guided-1,True,0.0
+openmp50,sse2-guided-2,True,0.0
+openmp50,sse2-guided-4,True,0.0
+openmp50,sse2-guided-8,True,0.0
+matched250,sse2-guided8,True,9.556799795973347e-13

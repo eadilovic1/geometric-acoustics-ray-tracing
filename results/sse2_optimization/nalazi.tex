@@ -1,0 +1,50 @@
+Originalni SSE2 pri milion zraka na ovom procesoru ima
+$1{,}16\times$ prema Serialu.
+Završni SSE2 postiže $1{,}47\times$ prema
+Serialu i $1{,}26\times$ prema
+originalnom SSE2. Medijana SSE2 vremena smanjena je za
+20{,}50\%.
+Smanjenje medijane prema originalnom SSE2 kroz pet veličina iznosi
+od 20{,}50\%
+do 50{,}90\%.
+U dodatnom ABBA poređenju sa 100.000 zraka, zajedničke medijane dva
+bloka po varijanti su 833{,}69 ms za original i
+688{,}12 ms za optimizovani SSE2. Jednonitni brojači i kontrolne sume su identični.
+
+\paragraph{Doprinos pojedinačnih izmjena.}
+U ablacijskoj seriji medijana originalnog SSE2 je 906{,}73 ms,
+akustičke pripreme 944{,}74 ms, kraćeg izlaza geometrije
+818{,}59 ms, kombinacije bez pakovanja zraka
+744{,}38 ms i punog direktnog paketa
+650{,}36 ms. Razlike iz pojedinačnih serija ne mogu se
+sabirati zbog interakcije optimizacija i rasipanja vremena.
+Završna varijanta koristi direktni paket samo na maloj geometriji.
+Na 768 trouglova kombinacija bez paketa u ablacijskoj seriji ima
+674{,}02 ms prema
+633{,}21 ms za originalni BVH4
+radnik. Na takvoj geometriji zadržan je originalni radnik.
+
+\paragraph{Popunjenost i preostali trošak.}
+U instrumentiranom originalu geometrija iznosi 32{,}76\%
+vremena radnika, slabljenje 13{,}86\%, a prijemnik
+10{,}81\%. Vremenski brojači imaju mjerni trošak.
+Funkcija \texttt{Exp4} je umetnuta u tijelo
+\texttt{AttenuateSse2}; sam poziv slabljenja postoji u originalnom radniku.
+Kraći geometrijski izlaz smanjuje broj skalarnih operacija u
+specijalizaciji BVH4. Pristupi steku i odvojeni pozivi postoje i dalje;
+brojevi u \texttt{assembly-counts.csv} su statički i ne predstavljaju
+broj promašaja predmemorije niti preljeva registara. U glavnom simbolu
+paketnog radnika je 576 packed i 421 skalarnih FP mnemonika na
+XMM operandima. Skalarni čine 42{,}23\%
+ovog statičkog podskupa instrukcija. Od
+637500 akustičkih koraka u paketnom testu
+98{,}71\% ima četiri aktivne trake, a prosjek je
+3{,}99. Preostali prijemnik, RNG i prijelazi AoS--SoA
+ograničavaju prednost. Širi paketni obilazak većih scena nije opravdan
+samo na osnovu rezultata u prostoriji s 12 trouglova.
+
+\paragraph{Provjera.}
+Projektni objekti na SSE2 putanji nemaju AVX, AVX2 ni FMA.
+Izolovani AVX2 objekt ima 693 FMA mnemonika i služi
+za provjeru detekcije. \texttt{AcousticsStepTests} i
+\texttt{AcousticsValidationTests --backend all} prolaze.

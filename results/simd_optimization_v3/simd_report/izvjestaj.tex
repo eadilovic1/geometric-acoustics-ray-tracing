@@ -10,7 +10,13 @@
 \begin{document}
 \maketitle
 
-\section{Referenca i metodologija}
+\section{Uvod i cilj}
+Traser geometrijske akustike prati refleksije i slabljenje u sedam
+frekvencijskih opsega. Cilj je smanjiti trošak trasiranja jedne
+niti uz iste fizičke postavke i validaciju echograma. Mjeri se
+doprinos širine vektora, rasporeda podataka i odabira geometrijskog upita.
+
+\section{Polazni backendovi i metodologija}
 
 Optimizovani Serial, SSE2 i originalni AVX2 BVH4 postavljaju referentne
 tačke za doprinos vektorizacije. Direktni AVX2 iz prethodne etape odgovara
@@ -87,7 +93,7 @@ raspored trouglova u istoj vanjskoj prostoriji.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{geometry.png}
-\caption{Promjena vremena pri prepolavljanju zidnih trouglova.}
+\caption{Promjena vremena pri prepolavljanju zidnih trouglova.}\label{fig:geometry}
 \end{figure}
 
 \section{Validacija i rezultat dijagnostike energije}
@@ -112,10 +118,10 @@ jednake putanje.
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=0.85\linewidth]{rng.png}
-\caption{Razlika energije pri 100.000 zraka kroz odabrane seed vrijednosti.}
+\caption{Razlika energije pri 100.000 zraka kroz odabrane seed vrijednosti.}\label{fig:rng}
 \end{figure}
 
-\section{Završni rezultati i zaključak}
+\section{Rezultati AVX2 i ograničenja vektorizacije}
 
 Ako udio vremena $f$ ima lokalno ubrzanje $s$, očekivano ubrzanje cjeline
 uz nepromijenjene ostale dijelove je $1/(1-f+f/s)$.
@@ -128,17 +134,44 @@ dodatno razilaženje traka u BVH-u umjesto pretpostavke da osam traka
 stalno obrađuje koristan posao.
 
 
+Slike~\ref{fig:simd-speed} i~\ref{fig:throughput} i
+tabele~\ref{tab:avx-rates} i~\ref{tab:avx-stats} prikazuju
+AVX2 evaluaciju. Kontrolisana geometrija i poređenje slučajnih
+ulaza prikazani su na slikama~\ref{fig:geometry} i~\ref{fig:rng};
+brojčani podaci su u tabelama~\ref{tab:geometry}, \ref{tab:rng} i~\ref{tab:direct}. Rezultati većih scena sa zvučnim fazama su u tabeli~\ref{tab:scene-rates}.
+
 \input{findings.tex}
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{simd.png}
-\caption{Vrijeme i ubrzanje isključivo jednonitnih backendova.}
+\caption{Vrijeme i ubrzanje isključivo jednonitnih backendova.}\label{fig:simd-speed}
 \end{figure}
 
 \begin{figure}[htbp]
 \centering\includegraphics[width=\linewidth]{throughput.png}
-\caption{Propusnost i smanjenje vremena prema optimizovanom Serialu.}
+\caption{Propusnost i smanjenje vremena prema optimizovanom Serialu.}\label{fig:throughput}
 \end{figure}
+
+\input{sse2-dopuna.tex}
+
+\section{Poređenje konačnih backendova}
+Tabela~\ref{tab:cohorts} prikazuje na istom mjestu kontrolne medijane
+iz dvije lokalne serije. Serija S obuhvata izvorni i konačni SSE2.
+Serija A obuhvata izvorni BVH4, AVX2 v2 i AVX2 v3. Ubrzanje za svaku
+veličinu računa se prema Serial kontroli svoje serije. Direktno
+poređenje šest backendova od 250.000 zraka u tabeli~\ref{tab:simd-matched}
+koristi zajedničku završnu seriju. Ta tabela uključuje i zbir faza;
+odvojene faze prikazane su u tabeli~\ref{tab:simd-phases}.
+
+\section{Zaključak}
+Direktan paket donosi korist u maloj prostoriji jer uklanja zasebno
+upravljanje stablom za svaku zraku. Širi AVX2 paket obrađuje više
+zraka po instrukciji i vektorizuje veći dio akustičkog radnika.
+SSE2 i dalje izvodi pojedinačne korake refleksije i prijema.
+U kompleksnim scenama BVH4 ograničava broj kandidata. Trošak razilaženja
+zraka umanjuje korist od zajedničkog obilaska na ispitanim scenama.
+Ovi rezultati opravdavaju hibridni izbor geometrije prema veličini scene.
+
 
 \appendix
 \section{Tabele performansi}
@@ -146,6 +179,10 @@ stalno obrađuje koristan posao.
 
 \section{Poređenje energije}
 \input{rng.tex}
+
+\section{Završna poređenja}
+\input{comparison-final.tex}
+\input{sse2-tabele.tex}
 
 \section{Priloženi podaci}
 Mape \texttt{simd}, \texttt{geometry}, \texttt{rng} i \texttt{profile}

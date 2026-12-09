@@ -1,0 +1,132 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=2.35cm]{geometry}
+\usepackage{amsmath,booktabs,longtable,graphicx}
+\title{SSE2 trasiranje: analiza uskih grla i završna evaluacija}
+\author{Paralelni računarski sistemi \\ Elektrotehnički fakultet Univerziteta u Sarajevu}
+\date{Decembar 2026.}
+\begin{document}
+\maketitle
+
+\section{Referenca i radno opterećenje}
+
+Ova dopuna razdvaja doprinos SSE2-a od AVX2-a i OpenMP-a. Originalni
+SSE2 i optimizovani Serial su iz istog binarnog fajla referentne grane.
+Optimizovani SSE2 ima isti fizikalni model, granice refleksija, materijale,
+izvor i prijemnik. Mjerenja koriste Intel Core i5-1035G1, četiri fizička
+jezgra i osam logičkih niti, GCC 16.2.0, Release sa \texttt{-O3 -DNDEBUG}
+i jednu nit uz isključenu OpenMP raspodjelu. Historijski rezultat sa
+AMD Ryzen 7 5700U, na kojem SSE2 pri milion zraka usporava u odnosu na
+Serial, pripada drugom procesoru i konfiguraciji. Lokalna serija ne
+utvrđuje koji dio te historijske razlike potiče od hardvera, kompajlera
+ili verzije koda.
+
+Primarno se mjeri \texttt{Simulator::Run} u prostoriji
+$10\times3\times8$ m, s materijalom \texttt{Uniform02}, seed-om 42,
+50 refleksija i istim uslovima zraka. Za svaku od pet veličina ima
+jedno zagrijavanje i pet mjerenih ponavljanja. Dodatna ABBA serija na
+100.000 zraka izmjenjuje originalni i novi binarni fajl. U ablacijskoj
+seriji izdvojeno se mjere akustička priprema, geometrijski izlaz i
+direktni paket četiri zrake. Dodatni slučaj sa 768 podijeljenih zidnih
+trouglova ispituje vezanost rezultata za malu geometriju.
+
+Propusnost je $1000R/T$ za $R$ zraka i medijanu $T$ u ms.
+Ubrzanja koriste optimizovani Serial ili originalni SSE2 u brojniku.
+Standardna devijacija je devijacija uzorka. RIR i konvolucija su
+izvan ovog testiranja trasiranja.
+
+\section{Gdje se troši rad u originalnom SSE2}
+
+SSE2 računa presjek jedne zrake s četiri BVH4 kutije ili trougla.
+Odabir čvora, sortiranje udaljenosti, stek, izdvajanje indeksa
+pobjednika, obrada refleksija, normalizacija i RNG su i dalje
+pretežno skalarni. Kod slabljenja se računa sedam frekvencijskih
+opsega kroz dva \texttt{Exp4} poziva. Osma traka je popuna.
+Izvođenje dva polinoma i prelazak iz AoS objekta zrake do
+paketa podataka ograničavaju dobit od samog packed množenja.
+
+Original po presjeku priprema baricentričke koordinate i indeks
+pobjednika, iako akustički radnik koristi udaljenost, normalu i ID
+materijala. Za svaku refleksiju poseban je trošak učitavanja
+materijala, izračunavanja $1-\alpha-\tau$, clamp operacija i
+ponovnog čitanja energije. Poziv \texttt{AttenuateSse2} ima
+odvojen simbol i njegova vrijednost se upisuje kroz memorijski
+rezultat prije refleksije. Prijemnik provjerava dva sferna presjeka
+skalarnim proračunom. Upis u ehogram i obrada sjene glave rade se
+samo za prihvaćene pogotke.
+
+\section{Eksperimenti}
+
+\paragraph{Akustička priprema.}
+Po rasponu zraka pripreme se isti koeficijenti refleksije i
+raspršenja po materijalu i dvije vrijednosti slabljenja u SSE
+rasporedu. Množenje prigušenja i množenje refleksije zadržavaju redoslijed
+i koriste iste vrijednosti \texttt{Exp4}, s dva konačna upisa energije.
+Na završnom segmentu prijemnik i svi brojači se obrađuju prije gašenja
+zrake. Slabljenje koje nijedan sljedeći korak ne čita se preskače.
+Fizički parametri i implementacija polinoma ostaju isti.
+
+\paragraph{Geometrijski izlaz.}
+Specijalizacija postojećeg BVH4 koristi isti Slab i M\"oller--Trumbore
+test, iste maske i odabir najbližeg pogotka. Poziva se iz SSE2 radnika
+bez javnog BVH4 omotača i bez baricentričkih koordinata ili indeksa
+koji se ovdje ne koriste. Drugi pozivaoci iste strukture zadržavaju
+puni rezultat. Provjera simbola i disasembliranih instrukcija pokazuje
+šta je GCC ostavio kao zasebni poziv i gdje i dalje pristupa steku.
+
+\paragraph{Paket četiri zrake.}
+Eksperimentalna direktna putanja drži četiri zrake u istom koraku
+za prostoriju do 12 trouglova. Rubovi trouglova se unaprijed
+pripreme u packed formatu. Najbliža udaljenost i indeks ostaju u
+četiri trake do kraja pretrage; BVH4 rješava izjednačenja. Po završetku
+se normalne i materijali učitaju za pogođene trake. Akustički korak
+ostaje skalarnog rasporeda po zraci i zato svaki novi geometrijski korak
+izdvaja komponente AoS stanja u SoA. Ovaj prototip nema refill.
+Kad se jedna zraka ugasi, preostale nastavljaju u djelimično
+popunjenom paketu. Debug putanja zadržava redoslijed iz standardnog
+radnika. Isti originalni radnik koristi se i iznad 12 trouglova. Izolovani v3 test četiri zrake bez ove konverzije i bez
+akustičkog koraka daje dodatnu kontrolu troška samih presjeka.
+
+\section{Provjera instrukcija i numerike}
+
+AVX2 prevodna jedinica je odvojena od SSE2 radnika. U GNU buildu
+izvor SSE2 radnika i neposredni akustički i BVH pomagači eksplicitno
+koriste generički x86-64 sa SSE2 te isključenim SSE3, AVX-om i
+FMA-om. Pregledani su projektni objekti \texttt{AcousticSimulation},
+\texttt{BVH}, \texttt{AcousticMaterial} i \texttt{DirectSound}.
+\texttt{objdump} provjera traži VEX/AVX mnemonike, FMA i više SSE
+ekstenzije. AVX2 objekt je pozitivna kontrola skripte. Skalarni
+pozivi u vanjsku matematičku biblioteku izvan su opsega provjere
+projektnog objektnog koda. Verzija GCC-a može prikazati \texttt{tzcnt}
+za kompatibilno kodiranje \texttt{REP BSF}; na mjestima iteracije
+maske ulaz je nenulta vrijednost i stari procesor izvršava \texttt{BSF}.
+Softverske brojače koristimo odvojeno od završnih mjerenja.
+Statički broj mnemonika razlikuje se od dinamičkog udjela instrukcija.
+
+Testovi porede iste RNG sekvence, brojače i echogram kroz originalni,
+optimizovani i paketni SSE2 za 1, 3, 4, 5 i 1.003 zrake, uključujući
+deterministički direktni zvuk. Dodatna validacija obuhvata fizikalne
+metrike, prepreke, prijemnik i kompleksnu scenu.
+
+\section{Rezultati i zaključak}
+
+\input{nalazi.tex}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{sse2.png}
+\caption{SSE2 i optimizovani Serial bez OpenMP raspodjele na pet veličina.}
+\end{figure}
+
+\appendix
+\section{Ablacije, propusnost i rasipanje}
+\input{tabele.tex}
+
+\section{Prilozi}
+Mape \texttt{final}, \texttt{ablation} i \texttt{paired} imaju naredbe,
+logove i pojedinačna vremena. \texttt{comparisons.csv} prikazuje
+propusnost, ubrzanja i smanjenje vremena. \texttt{profiles} i
+\texttt{profile-counters.csv} sadrže brojače. \texttt{isa-audit.csv},
+\texttt{assembly-counts.csv} i \texttt{parity.csv} sadrže provjeru
+instrukcija, statičku analizu i poređenje fizičkih otisaka.
+\end{document}

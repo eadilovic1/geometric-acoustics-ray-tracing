@@ -1,0 +1,6 @@
+object,post_sse2_count,avx_family_count,fma_count,sample
+AcousticSimulation.cpp.obj,0,0,0,
+BVH.cpp.obj,0,0,0,
+AcousticMaterial.cpp.obj,0,0,0,
+DirectSound.cpp.obj,0,0,0,
+AcousticSimulationAVX2.cpp.obj,9450,9438,693,popcnt vaddpd vaddps vaddss vandnps vandps vblendps vblendvps vbroadcastsd vbroadcastss

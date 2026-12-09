@@ -6,6 +6,14 @@
 - `summary.csv` sadrži statistiku vremena. Posebni `simd-comparisons.csv`,
   `openmp-comparisons.csv` i `rng-comparisons.csv` sadrže omjere i brojila za analizu.
 
+## Završni paketi
+
+- [SIMD Overleaf](SIMD-Overleaf.zip) i [OpenMP Overleaf](OpenMP-Overleaf.zip)
+  uključuju glavnu datoteku i lokalne priloge.
+- [Priprema za odbranu](odbrana.md) sadrži rezultate zajedničke završne serije.
+- [Zasebna SSE2 evaluacija](../sse2_optimization/README.md) sadrži nove
+  sirove podatke, upareno OpenMP poređenje i audit. Historijske serije ostaju zasebne.
+
 ## Verzije i reprodukcija
 
 Kontrola je commit `137e022` s v2 izvedbom, a v3 eksperimenti i odabir su u commitovima

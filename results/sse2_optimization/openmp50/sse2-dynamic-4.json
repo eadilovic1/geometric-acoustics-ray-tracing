@@ -1,0 +1,19 @@
+[
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\src\\AcousticsSerialBench.exe",
+  "--variant",
+  "sse2",
+  "--rays",
+  "50000",
+  "--warmup",
+  "1",
+  "--repeats",
+  "5",
+  "--csv",
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\sse2_optimization\\openmp50\\sse2-dynamic-4.csv",
+  "--openmp",
+  "--threads",
+  "4",
+  "--schedule",
+  "dynamic",
+  "--no-audio"
+]

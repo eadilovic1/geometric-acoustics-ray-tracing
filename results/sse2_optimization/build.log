@@ -1,0 +1,138 @@
+-- Including Win32 support
+-- Build spdlog: 1.15.3
+-- Build type: Release
+-- Using the multi-header code from C:/Users/lamij/geometric-acoustics-ray-tracing/build/_deps/json-src/include/
+cmake : CMake Warning (deprecated) at build/_deps/glm-src/CMakeLists.txt:1 (cmake_minimum_required):
+At line:39 char:1
++ cmake --build build/simd-baseline --parallel 6 --target AcousticsSeri ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (CMake Warning (...imum_required)::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build/_deps/glm-src/CMakeLists.txt:2 (cmake_policy):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- GLM: Version 1.0.1
+-- GLM: Build with C++ features auto detection
+-- Shared libraries disabled
+-- compiling zlib from sources
+-- Build an import-only version of Assimp.
+-- tinyusdz disabled
+-- Enabled importer formats: OBJ FBX GLTF
+-- Disabled importer formats: AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO LWS M3D MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX PLY MS3D COB BLEND IFC XGL Q3D Q3BSP RAW SIB SMD STL TERRAGEN 3D USD X X3D 3MF MMD
+-- OpenMP ray tracing enabled (-fopenmp)
+-- Configuring done (0.9s)
+-- Generating done (1.3s)
+-- Build files have been written to: C:/Users/lamij/geometric-acoustics-ray-tracing/build/simd-baseline
+[  1%] Built target glad
+[  1%] Built target glm
+[  8%] Built target zlibstatic
+[ 13%] Built target spdlog
+[ 22%] Built target glfw
+[ 26%] Built target imgui
+[ 75%] Built target assimp
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/app/Application.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Renderer.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/FrameClearInfo.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/SubmissionContext.cpp.obj
+[ 77%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/InitContext.cpp.obj
+[ 77%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/RenderQueue.cpp.obj
+[ 78%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Buffer.cpp.obj
+[ 78%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/VertexArray.cpp.obj
+[ 78%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/VertexLayout.cpp.obj
+[ 79%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/MeshBuffer.cpp.obj
+[ 79%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Primitives.cpp.obj
+[ 80%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/ShaderProgram.cpp.obj
+[ 80%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/CameraController.cpp.obj
+[ 81%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Transform.cpp.obj
+[ 81%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/utils/Options.cpp.obj
+[ 81%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Camera.cpp.obj
+[ 82%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/UniformBuffer.cpp.obj
+[ 82%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/KeyboardInput.cpp.obj
+[ 83%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/MouseInput.cpp.obj
+[ 83%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/InputManager.cpp.obj
+[ 83%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/Scene.cpp.obj
+[ 84%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/RenderItem.cpp.obj
+[ 84%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/VisibilityCulling.cpp.obj
+[ 85%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/LightEnvironment.cpp.obj
+[ 85%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/LightUtils.cpp.obj
+[ 85%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/scene/LightBlock.cpp.obj
+[ 86%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Texture2D.cpp.obj
+[ 86%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/TextureCubemap.cpp.obj
+[ 88%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Skybox.cpp.obj
+[ 88%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/EnvironmentLightingPipeline.cpp.obj
+[ 88%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/HdrFramebuffer.cpp.obj
+[ 89%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/FullscreenQuad.cpp.obj
+[ 89%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/PostProcessPass.cpp.obj
+[ 90%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/shadows/CascadedShadowMap.cpp.obj
+[ 90%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/terrain/TerrainGenerator.cpp.obj
+[ 91%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/terrain/TerrainMeshBuilder.cpp.obj
+[ 91%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/terrain/TerrainVegetation.cpp.obj
+[ 91%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Material.cpp.obj
+[ 92%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/assets/AssetImporter.cpp.obj
+[ 92%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/assets/MeshImporter.cpp.obj
+[ 93%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/assets/ModelImporter.cpp.obj
+In file included from C:\Users\lamij\geometric-acoustics-ray-tracing\src\opengl\assets\ModelImporter.cpp:22:
+C:/Users/lamij/geometric-acoustics-ray-tracing/build/_deps/assimp-src/include/assimp/pbrmaterial.h:51:5: warning: #warn
+ing pbrmaterial.h is deprecated. Please update to PBR materials in materials.h and glTF-specific items in GltfMaterial.
+h [-Wcpp]
+   51 | #   warning pbrmaterial.h is deprecated. Please update to PBR materials in materials.h and glTF-specific items
+in GltfMaterial.h
+      |     ^~~~~~~
+[ 93%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/core/Mesh.cpp.obj
+[ 93%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticMaterial.cpp.obj
+[ 94%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticGeometry.cpp.obj
+[ 94%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/BVH.cpp.obj
+[ 95%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/CpuCapabilities.cpp.obj
+[ 95%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulation.cpp.obj
+[ 95%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulationAVX2.cpp.obj
+[ 96%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/DirectSound.cpp.obj
+[ 96%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/RoomMetrics.cpp.obj
+[ 97%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/BandpassFilter.cpp.obj
+[ 97%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/ImpulseResponse.cpp.obj
+[ 98%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AudioConvolution.cpp.obj
+[ 98%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/WavIo.cpp.obj
+[ 98%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/ui/RendererUI.cpp.obj
+[100%] Linking CXX static library libRendererLib.a
+[100%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsSerialBench.dir/opengl/acoustics/AcousticsSerialBench.cpp.obj
+[100%] Linking CXX executable AcousticsSerialBench.exe
+[100%] Built target AcousticsSerialBench
+[  1%] Built target glad
+[  1%] Built target glm
+[  8%] Built target zlibstatic
+[ 12%] Built target spdlog
+[ 22%] Built target glfw
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsStepTests.dir/opengl/acoustics/AcousticsStepTests.cpp.obj
+[100%] Linking CXX executable AcousticsStepTests.exe
+[100%] Built target AcousticsStepTests
+[  1%] Built target glad
+[  1%] Built target glm
+[ 12%] Built target zlibstatic
+[ 17%] Built target spdlog
+[ 22%] Built target glfw
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsValidationTests.dir/opengl/acoustics/AcousticsValidationTests.cpp.obj
+[100%] Linking CXX executable AcousticsValidationTests.exe
+[100%] Built target AcousticsValidationTests

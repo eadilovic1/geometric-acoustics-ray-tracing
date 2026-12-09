@@ -1,5 +1,5 @@
 \begin{longtable}{@{}lrrrrrr@{}}
-\caption{Jednonitno trasiranje po broju zraka i backendu}\\
+\caption{Jednonitno trasiranje po broju zraka i backendu}\label{tab:avx-rates}\\
 \toprule
 Zrake i backend & ms & zraka/s & $S_S$ & $\Delta t$ (\%) & $S_{BVH4}$ & $S_{v2}$ \\
 \midrule
@@ -36,7 +36,7 @@ Zrake i backend & ms & zraka/s & $S_S$ & $\Delta t$ (\%) & $S_{BVH4}$ & $S_{v2}$
 \bottomrule
 \end{longtable}
 \begin{longtable}{@{}lrrrrr@{}}
-\caption{Rasipanje mjerenja jednonitnog trasiranja, vremena u ms}\\
+\caption{Rasipanje mjerenja jednonitnog trasiranja, vremena u ms}\label{tab:avx-stats}\\
 \toprule
 Zrake i backend & $n$ & Prosjek & St. dev. & Minimum & Maksimum \\
 \midrule
@@ -73,7 +73,7 @@ Zrake i backend & $n$ & Prosjek & St. dev. & Minimum & Maksimum \\
 \bottomrule
 \end{longtable}
 \begin{longtable}{@{}lrrr@{}}
-\caption{Scene sa 50.000 zraka, ukljuÄŤujuÄ‡i raÄŤunanje zvuka}\\
+\caption{Scene sa 50.000 zraka, ukljuÄŤujuÄ‡i raÄŤunanje zvuka}\label{tab:scene-rates}\\
 \toprule
 Scena i backend & trace ms & zbir ms & $S_{S,trace}$ \\
 \midrule
@@ -95,7 +95,7 @@ Neon City, AVX2 v3 & 129{,}36 & 414{,}73 & 3{,}28 \\
 \bottomrule
 \end{longtable}
 \begin{longtable}{@{}lrrrrrrr@{}}
-\caption{Geometrijske alternative, medijana u ms}\\
+\caption{Geometrijske alternative, medijana u ms}\label{tab:geometry}\\
 \toprule
 Scena & BVH4 & Lean & Direktni & Paket & Hibrid & Brzi P. & Brzi H. \\
 \midrule
