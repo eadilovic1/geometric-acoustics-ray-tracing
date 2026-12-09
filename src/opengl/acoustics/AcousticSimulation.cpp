@@ -1,3 +1,4 @@
+#include "acoustics/SimdProfile.h"
 #include "acoustics/AcousticSimulation.h"
 #include "acoustics/SimdMath.h"
 #include "acoustics/SimdRng.h"
@@ -346,6 +347,7 @@ OctaveBands AttenuateSse2(
     float dist,
     const OctaveBands& air
 ) {
+    ACOUSTICS_PROFILE_PHASE(attenuation);
     OctaveBands res;
     const float d = std::max(0.0f, dist);
 #if ACOUSTICS_HAS_SSE2
@@ -767,6 +769,7 @@ void TraceRayRangeSse2(
     TraceStats& outStats,
     std::vector<RayDebugSegment>* outDebugSegments
 ) {
+    ACOUSTICS_PROFILE_RANGE("sse2");
     simd::ScopedDenormalsOff denormGuard;
 
     if (beginRay >= endRay || cfg.raysPerSource == 0u) {
@@ -824,10 +827,14 @@ void TraceRayRangeSse2(
             float hitDistance = maxT;
             glm::vec3 hitNormal{0.0f};
             uint32_t hitMaterialId = 0;
-            const bool hasHit = bvh.IntersectBVH4(
-                ray.origin, ray.direction, ray.invDirection,
-                cfg.rayOffset, maxT, hitDistance, hitNormal, hitMaterialId
-            );
+            bool hasHit;
+            {
+                ACOUSTICS_PROFILE_PHASE(geometry);
+                hasHit = bvh.IntersectBVH4(
+                    ray.origin, ray.direction, ray.invDirection,
+                    cfg.rayOffset, maxT, hitDistance, hitNormal, hitMaterialId
+                );
+            }
             const float segment = hasHit ? hitDistance : maxT;
 
             if (capturePath) {
@@ -837,6 +844,7 @@ void TraceRayRangeSse2(
             ++outStats.segments;
 
             if (!skipDirectOnBounce0 || ray.bounceCount > 0) {
+                ACOUSTICS_PROFILE_PHASE(receiver);
                 CheckReceiver(ray, segment, receiverCache, cfg, outEchogram, outStats);
             }
 

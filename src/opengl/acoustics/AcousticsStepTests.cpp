@@ -1088,6 +1088,22 @@ void TestSimdRngAndAvx2RayBatch() {
         }
     }
 
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        for (uint32_t rays : {1u, 7u, 8u, 9u, 17u, 1003u}) {
+            acoustics::Settings cfg;
+            cfg.backend = acoustics::ExecutionBackend::Avx2;
+            cfg.enableDirectSound = true;
+            cfg.raysPerSource = rays;
+            acoustics::Echogram baseline(cfg.maxDuration), candidate(cfg.maxDuration);
+            const auto ref = simulator.Run({omni}, listener, baseline, cfg);
+            cfg.experimentalPacketGeometry = true;
+            cfg.experimentalSharedMaterial = true;
+            const auto updated = simulator.Run({omni}, listener, candidate, cfg);
+            Expect(statsEqual(ref, updated) && echogramsNear(baseline, candidate, 1e-6f),
+                   "AVX2 packet experiments preserve statistics and bins for " + std::to_string(rays) + " rays");
+        }
+    }
+
     // 2. Physical Monte Carlo parity across Serial, Sse2, and Avx2 backends (100k rays).
     {
         acoustics::Settings base;

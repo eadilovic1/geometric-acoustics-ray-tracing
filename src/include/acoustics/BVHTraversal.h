@@ -2,6 +2,7 @@
 
 #include "acoustics/BVH.h"
 #include "acoustics/SimdMath.h"
+#include "acoustics/SimdProfile.h"
 
 #include <algorithm>
 #include <bit>
@@ -31,6 +32,7 @@ template <bool AnyHit>
     float& closestDistance,
     AcousticHit* closestHit
 ) {
+    ACOUSTICS_PROFILE_ADD(trianglePackets, 1);
     using acoustics::simd::Blend;
     using acoustics::simd::Float4;
     using acoustics::simd::MoveMask;
@@ -147,6 +149,7 @@ template <bool AnyHit>
     const acoustics::simd::Float4& tMaxVec,
     float* outTNear4
 ) {
+    ACOUSTICS_PROFILE_ADD(nodes, 1);
     using acoustics::simd::AndNot;
     using acoustics::simd::Float4;
     using acoustics::simd::Max;

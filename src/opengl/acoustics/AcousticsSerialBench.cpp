@@ -22,6 +22,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -48,6 +49,7 @@ struct Options {
     uint32_t rays = 100'000;
     int repeats = 5;
     int warmup = 1;
+    uint32_t subdivisions = 0;
     bool suite = false;
     bool profile = false;
     bool audio = true;
@@ -57,6 +59,9 @@ struct Options {
     int threads = 1;
     std::string schedule = "static";
     bool openmpMatrix = false;
+    bool packetGeometry = false;
+    bool shoeboxGeometry = false;
+    bool sharedMaterial = false;
     std::optional<std::filesystem::path> csv;
     std::optional<std::filesystem::path> summary;
 };
@@ -98,6 +103,7 @@ void PrintUsage() {
         << "  --rays N       rays per source (default 100000)\n"
         << "  --repeats N    timed repetitions of each phase (default 5)\n"
         << "  --warmup N     untimed repetitions before each phase (default 1)\n"
+        << "  --subdivide N split each room triangle into four N times (0 to 5)\n"
         << "  --suite        measure 50000, 100000, 250000, 500000 and 1000000 rays\n"
         << "  --csv PATH     append rows; the header is written when the file is empty\n"
         << "  --profile      no audio; trace repeats stay under --repeats.\n"
@@ -106,6 +112,9 @@ void PrintUsage() {
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
         << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n"
+        << "  --shared-material  try AVX2 broadcast for packets with a shared material\n"
+        << "  --shoebox-geometry  try AVX2 plane intersections for verified shoeboxes\n"
+        << "  --packet-geometry  try AVX2 ray packets on small scenes\n"
         << "  --openmp       trace with OpenMP using --threads and --schedule\n"
         << "  --threads N    OpenMP worker count (default 1)\n"
         << "  --schedule S   static (default), dynamic, or guided\n"
@@ -197,6 +206,27 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
                 options.warmup = 0;
             else
                 options.warmup = static_cast<int>(warmup);
+            continue;
+        }
+        if (arg == "--shared-material") {
+            options.sharedMaterial = true;
+            continue;
+        }
+        if (arg == "--shoebox-geometry") {
+            options.shoeboxGeometry = true;
+            continue;
+        }
+        if (arg == "--packet-geometry") {
+            options.packetGeometry = true;
+            continue;
+        }
+        if (arg == "--subdivide") {
+            const char* value = requireValue("--subdivide");
+            if (!value || std::string_view(value).size() != 1 || *value < '0' || *value > '5') {
+                error = "--subdivide requires an integer from 0 to 5";
+                return false;
+            }
+            options.subdivisions = static_cast<uint32_t>(*value - '0');
             continue;
         }
         if (arg == "--csv") {
@@ -315,13 +345,16 @@ acoustics::WorkSchedule ParseSchedule(const std::string& name) {
     return acoustics::WorkSchedule::Static;
 }
 
-acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant) {
+acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const Options& options) {
     acoustics::Settings settings;
     settings.raysPerSource = rays;
     settings.maxBounces = kMaxBounces;
     settings.maxDuration = kDurationSec;
     settings.randomSeed = kSeed;
     settings.backend = variant.backend;
+    settings.experimentalPacketGeometry = options.packetGeometry;
+    settings.experimentalShoeboxGeometry = options.shoeboxGeometry;
+    settings.experimentalSharedMaterial = options.sharedMaterial;
     settings.enableOpenMP = variant.openmp;
     settings.numThreads = variant.threads;
     settings.workSchedule = variant.schedule;
@@ -351,9 +384,25 @@ uint32_t UniformMaterial() {
     return materials.GetMaterialId("Uniform02");
 }
 
-void BuildRoom(AcousticSceneGeometry& room, uint32_t materialId) {
+void BuildRoom(AcousticSceneGeometry& room, uint32_t materialId, uint32_t subdivisions) {
     room.Clear();
     room.AddShoeboxRoom(kRoomDimensions, materialId, materialId, materialId, kRoomCenter);
+    for (uint32_t depth = 0; depth < subdivisions; ++depth) {
+        const auto original = room.GetTriangles();
+        room.Clear();
+        for (const AcousticTriangle& tri : original) {
+            const glm::vec3 ab = (tri.v0 + tri.v1) * 0.5f;
+            const glm::vec3 bc = (tri.v1 + tri.v2) * 0.5f;
+            const glm::vec3 ca = (tri.v2 + tri.v0) * 0.5f;
+            room.AddTriangle(tri.v0, ab, ca, tri.materialId);
+            room.AddTriangle(ab, tri.v1, bc, tri.materialId);
+            room.AddTriangle(ca, bc, tri.v2, tri.materialId);
+            room.AddTriangle(ab, bc, ca, tri.materialId);
+        }
+        room.SetExplicitVolume(kRoomDimensions.x * kRoomDimensions.y * kRoomDimensions.z);
+    }
+    if (subdivisions != 0)
+        room.Finalize();
 }
 
 double GeometrySignature(const AcousticSceneGeometry& room) {
@@ -448,6 +497,15 @@ public:
             return;
         const bool exists = std::filesystem::exists(*path);
         const bool empty = !exists || std::filesystem::file_size(*path) == 0;
+        auto samplePath = *path;
+        samplePath += ".samples.csv";
+        const bool samplesEmpty = !std::filesystem::exists(samplePath)
+            || std::filesystem::file_size(samplePath) == 0;
+        samples_.open(samplePath, std::ios::app);
+        if (!samples_)
+            throw std::runtime_error("Could not open CSV: " + samplePath.string());
+        if (samplesEmpty)
+            samples_ << "variant,threads,rays,seed,phase,repeat,ms\n";
         stream_.open(*path, std::ios::app);
         if (!stream_)
             throw std::runtime_error("Could not open CSV: " + path->string());
@@ -457,9 +515,14 @@ public:
         }
     }
 
-    void Write(const Row& row) {
+    void Write(const Row& row, const std::vector<double>& timings) {
         if (!stream_)
             return;
+        for (size_t i = 0; i < timings.size(); ++i) {
+            samples_ << row.variant << ',' << row.threads << ',' << row.rays << ',' << kSeed
+                     << ',' << row.phase << ',' << i + 1 << ','
+                     << std::fixed << std::setprecision(6) << timings[i] << '\n';
+        }
         stream_ << std::fixed
                 << row.variant << ',' << row.threads << ',' << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
                 << std::setprecision(6) << row.moments.mean << ','
@@ -473,6 +536,7 @@ public:
 
 private:
     std::ofstream stream_;
+    std::ofstream samples_;
 };
 
 std::vector<double> TimePhase(int warmup, int repeats, const auto& call) {
@@ -496,7 +560,7 @@ bool RunRayCount(
     CsvWriter& csv,
     std::vector<Row>& collectedRows
 ) {
-    const acoustics::Settings settings = MakeSettings(rays, variant);
+    const acoustics::Settings settings = MakeSettings(rays, variant, options);
     const char* variantLabel = variant.label;
     const acoustics::Source source = MakeSource();
     const acoustics::Receiver listener = MakeListener();
@@ -508,7 +572,7 @@ bool RunRayCount(
 
     AcousticSceneGeometry scratch;
     const std::vector<double> geometryMs = TimePhase(options.warmup, options.repeats, [&] {
-        BuildRoom(scratch, materialId);
+        BuildRoom(scratch, materialId, options.subdivisions);
     });
     const double geometryChecksum = GeometrySignature(scratch);
     Row geometry;
@@ -520,11 +584,11 @@ bool RunRayCount(
     geometry.moments = Summarize(geometryMs);
     geometry.checksum = geometryChecksum;
     PrintRow(geometry);
-    csv.Write(geometry);
+    csv.Write(geometry, geometryMs);
     collectedRows.push_back(geometry);
 
     AcousticSceneGeometry room;
-    BuildRoom(room, materialId);
+    BuildRoom(room, materialId, options.subdivisions);
     BVH bvh;
     const std::vector<double> bvhMs = TimePhase(options.warmup, options.repeats, [&] {
         bvh.Build(room);
@@ -539,7 +603,7 @@ bool RunRayCount(
     build.moments = Summarize(bvhMs);
     build.checksum = bvhChecksum;
     PrintRow(build);
-    csv.Write(build);
+    csv.Write(build, bvhMs);
     collectedRows.push_back(build);
     if (!bvh.IsValid()) {
         std::cerr << "BVH build produced an empty tree\n";
@@ -638,7 +702,7 @@ bool RunRayCount(
               << "  escaped " << last.stats.escaped
               << "  russianRoulette " << last.stats.russianRouletteKills
               << "  checksum " << std::setprecision(17) << last.energy << "\n";
-    csv.Write(trace);
+    csv.Write(trace, traceMs);
     collectedRows.push_back(trace);
 
     if (!options.audio)
@@ -665,7 +729,7 @@ bool RunRayCount(
     rir.moments = Summarize(rirMs);
     rir.checksum = impulseChecksum;
     PrintRow(rir);
-    csv.Write(rir);
+    csv.Write(rir, rirMs);
     collectedRows.push_back(rir);
 
     acoustics::StereoAudio wetAudio;
@@ -685,7 +749,7 @@ bool RunRayCount(
     convolve.moments = Summarize(convolveMs);
     convolve.checksum = wetChecksum;
     PrintRow(convolve);
-    csv.Write(convolve);
+    csv.Write(convolve, convolveMs);
     collectedRows.push_back(convolve);
     return true;
 }
@@ -846,6 +910,7 @@ int main(int argc, char** argv) {
                   << "), head shadow on\n"
                   << "Seed " << kSeed << ", max bounces " << kMaxBounces << ", duration " << kDurationSec
                   << " s, air 20 C / 50 %\n"
+                  << "Subdivisions " << options.subdivisions << "\n"
                   << "Repeats " << options.repeats << ", warmup " << options.warmup
                   << (options.profile ? ", profile" : "")
                   << (options.audio ? ", audio" : ", no audio") << "\n";
