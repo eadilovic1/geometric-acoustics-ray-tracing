@@ -235,14 +235,9 @@ bool enableDirectSound = false;
     /// Rays per scheduled block. 0 selects an automatic size for workSchedule.
     uint32_t parallelChunkSize = 0;
 
-    /// Evaluate the experimental AVX2 ray-packet path on scenes with at most 12 triangles.
-    bool experimentalPacketGeometry = false;
-
-    /// Evaluate AVX2 plane intersections for a verified axis-aligned rectangular room.
-    bool experimentalShoeboxGeometry = false;
-
-    /// Broadcast reflection and scattering when every active AVX2 lane hits the same material.
-    bool experimentalSharedMaterial = false;
+    /// Use the direct AVX2 ray-packet kernel for scenes with at most 12 triangles.
+    /// Disable to measure or reproduce the BVH4 trace on the same inputs.
+    bool enableSmallScenePacketGeometry = true;
 };
 
 

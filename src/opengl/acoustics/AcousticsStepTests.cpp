@@ -1095,12 +1095,12 @@ void TestSimdRngAndAvx2RayBatch() {
             cfg.enableDirectSound = true;
             cfg.raysPerSource = rays;
             acoustics::Echogram baseline(cfg.maxDuration), candidate(cfg.maxDuration);
+            cfg.enableSmallScenePacketGeometry = false;
             const auto ref = simulator.Run({omni}, listener, baseline, cfg);
-            cfg.experimentalPacketGeometry = true;
-            cfg.experimentalSharedMaterial = true;
+            cfg.enableSmallScenePacketGeometry = true;
             const auto updated = simulator.Run({omni}, listener, candidate, cfg);
             Expect(statsEqual(ref, updated) && echogramsNear(baseline, candidate, 1e-6f),
-                   "AVX2 packet experiments preserve statistics and bins for " + std::to_string(rays) + " rays");
+                   "AVX2 packet geometry preserves statistics and bins for " + std::to_string(rays) + " rays");
         }
     }
 

@@ -4,6 +4,9 @@
 #include "acoustics/BVH.h"
 
 #include <spdlog/spdlog.h>
+#include <assimp/Importer.hpp>
+#include <assimp/postprocess.h>
+#include <assimp/scene.h>
 
 #include <algorithm>
 #include <array>
@@ -59,9 +62,8 @@ struct Options {
     int threads = 1;
     std::string schedule = "static";
     bool openmpMatrix = false;
-    bool packetGeometry = false;
-    bool shoeboxGeometry = false;
-    bool sharedMaterial = false;
+    bool packetGeometry = true;
+    std::optional<std::filesystem::path> neon;
     std::optional<std::filesystem::path> csv;
     std::optional<std::filesystem::path> summary;
 };
@@ -112,9 +114,8 @@ void PrintUsage() {
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
         << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n"
-        << "  --shared-material  try AVX2 broadcast for packets with a shared material\n"
-        << "  --shoebox-geometry  try AVX2 plane intersections for verified shoeboxes\n"
-        << "  --packet-geometry  try AVX2 ray packets on small scenes\n"
+        << "  --bvh4       force BVH4 for AVX2 trace comparisons\n"
+        << "  --neon PATH  load the Neon City glTF geometry\n"
         << "  --openmp       trace with OpenMP using --threads and --schedule\n"
         << "  --threads N    OpenMP worker count (default 1)\n"
         << "  --schedule S   static (default), dynamic, or guided\n"
@@ -208,16 +209,15 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
                 options.warmup = static_cast<int>(warmup);
             continue;
         }
-        if (arg == "--shared-material") {
-            options.sharedMaterial = true;
+        if (arg == "--bvh4") {
+            options.packetGeometry = false;
             continue;
         }
-        if (arg == "--shoebox-geometry") {
-            options.shoeboxGeometry = true;
-            continue;
-        }
-        if (arg == "--packet-geometry") {
-            options.packetGeometry = true;
+        if (arg == "--neon") {
+            const char* value = requireValue("--neon");
+            if (!value)
+                return false;
+            options.neon = std::filesystem::path(value);
             continue;
         }
         if (arg == "--subdivide") {
@@ -349,12 +349,10 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     acoustics::Settings settings;
     settings.raysPerSource = rays;
     settings.maxBounces = kMaxBounces;
-    settings.maxDuration = kDurationSec;
+    settings.maxDuration = options.neon ? 0.3f : kDurationSec;
     settings.randomSeed = kSeed;
     settings.backend = variant.backend;
-    settings.experimentalPacketGeometry = options.packetGeometry;
-    settings.experimentalShoeboxGeometry = options.shoeboxGeometry;
-    settings.experimentalSharedMaterial = options.sharedMaterial;
+    settings.enableSmallScenePacketGeometry = options.packetGeometry;
     settings.enableOpenMP = variant.openmp;
     settings.numThreads = variant.threads;
     settings.workSchedule = variant.schedule;
@@ -362,17 +360,17 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     return settings;
 }
 
-acoustics::Source MakeSource() {
+acoustics::Source MakeSource(const Options& options) {
     acoustics::Source source;
     source.pattern = acoustics::Source::Pattern::Omni;
-    source.position = kSourcePosition;
+    source.position = options.neon ? glm::vec3(0.0f, 1.0f, 2.5f) : kSourcePosition;
     source.power = OctaveBands(3.0f);
     return source;
 }
 
-acoustics::Receiver MakeListener() {
+acoustics::Receiver MakeListener(const Options& options) {
     acoustics::Receiver listener;
-    listener.headCenter = kListenerPosition;
+    listener.headCenter = options.neon ? glm::vec3(0.0f, 1.0f, 2.0f) : kListenerPosition;
     listener.headShadow = true;
     return listener;
 }
@@ -403,6 +401,33 @@ void BuildRoom(AcousticSceneGeometry& room, uint32_t materialId, uint32_t subdiv
     }
     if (subdivisions != 0)
         room.Finalize();
+}
+
+void BuildScene(AcousticSceneGeometry& geometry, uint32_t materialId, const Options& options) {
+    if (!options.neon) {
+        BuildRoom(geometry, materialId, options.subdivisions);
+        return;
+    }
+
+    Assimp::Importer importer;
+    const aiScene* scene = importer.ReadFile(options.neon->string(), aiProcess_Triangulate | aiProcess_PreTransformVertices);
+    if (!scene || !scene->HasMeshes())
+        throw std::runtime_error("Could not read Neon City geometry: " + std::string(importer.GetErrorString()));
+
+    geometry.Clear();
+    for (unsigned i = 0; i < scene->mNumMeshes; ++i) {
+        const aiMesh& mesh = *scene->mMeshes[i];
+        for (unsigned j = 0; j < mesh.mNumFaces; ++j) {
+            const aiFace& face = mesh.mFaces[j];
+            if (face.mNumIndices != 3)
+                continue;
+            const auto& a = mesh.mVertices[face.mIndices[0]];
+            const auto& b = mesh.mVertices[face.mIndices[1]];
+            const auto& c = mesh.mVertices[face.mIndices[2]];
+            geometry.AddTriangle({a.x, a.y, a.z}, {b.x, b.y, b.z}, {c.x, c.y, c.z}, materialId);
+        }
+    }
+    geometry.Finalize();
 }
 
 double GeometrySignature(const AcousticSceneGeometry& room) {
@@ -562,8 +587,8 @@ bool RunRayCount(
 ) {
     const acoustics::Settings settings = MakeSettings(rays, variant, options);
     const char* variantLabel = variant.label;
-    const acoustics::Source source = MakeSource();
-    const acoustics::Receiver listener = MakeListener();
+    const acoustics::Source source = MakeSource(options);
+    const acoustics::Receiver listener = MakeListener(options);
     const std::vector<acoustics::Source> sources{source};
 
     std::cout << std::fixed << std::setprecision(3)
@@ -572,9 +597,10 @@ bool RunRayCount(
 
     AcousticSceneGeometry scratch;
     const std::vector<double> geometryMs = TimePhase(options.warmup, options.repeats, [&] {
-        BuildRoom(scratch, materialId, options.subdivisions);
+        BuildScene(scratch, materialId, options);
     });
     const double geometryChecksum = GeometrySignature(scratch);
+    std::cout << "  triangles " << scratch.GetTriangleCount() << "\n";
     Row geometry;
     geometry.variant = variantLabel;
     geometry.threads = variant.openmp ? variant.threads : 1;
@@ -588,7 +614,7 @@ bool RunRayCount(
     collectedRows.push_back(geometry);
 
     AcousticSceneGeometry room;
-    BuildRoom(room, materialId, options.subdivisions);
+    BuildScene(room, materialId, options);
     BVH bvh;
     const std::vector<double> bvhMs = TimePhase(options.warmup, options.repeats, [&] {
         bvh.Build(room);
@@ -900,17 +926,24 @@ int main(int argc, char** argv) {
     try {
         const uint32_t materialId = UniformMaterial();
         std::cout << std::fixed << std::setprecision(3);
-        std::cout << "AcousticsSerialBench serial\n"
-                  << "Shoebox " << kRoomDimensions.x << " x " << kRoomDimensions.y << " x " << kRoomDimensions.z
-                  << " m, center (" << kRoomCenter.x << ", " << kRoomCenter.y << ", " << kRoomCenter.z
-                  << "), Uniform02\n"
-                  << "Source omni (" << kSourcePosition.x << ", " << kSourcePosition.y << ", " << kSourcePosition.z
+        std::cout << "AcousticsSerialBench\n";
+        if (options.neon) {
+            if (options.subdivisions != 0)
+                throw std::invalid_argument("--subdivide applies only to the shoebox scene");
+            std::cout << "Neon City " << *options.neon << ", Uniform02\n";
+        } else {
+            std::cout << "Shoebox " << kRoomDimensions.x << " x " << kRoomDimensions.y << " x " << kRoomDimensions.z
+                      << " m, center (" << kRoomCenter.x << ", " << kRoomCenter.y << ", " << kRoomCenter.z
+                      << "), Uniform02, subdivisions " << options.subdivisions << "\n";
+        }
+        const auto source = MakeSource(options);
+        const auto listener = MakeListener(options);
+        std::cout << "Source omni (" << source.position.x << ", " << source.position.y << ", " << source.position.z
                   << "), power 3\n"
-                  << "Listener (" << kListenerPosition.x << ", " << kListenerPosition.y << ", " << kListenerPosition.z
-                  << "), head shadow on\n"
-                  << "Seed " << kSeed << ", max bounces " << kMaxBounces << ", duration " << kDurationSec
-                  << " s, air 20 C / 50 %\n"
-                  << "Subdivisions " << options.subdivisions << "\n"
+                  << "Listener (" << listener.headCenter.x << ", " << listener.headCenter.y << ", "
+                  << listener.headCenter.z << "), head shadow on\n"
+                  << "Seed " << kSeed << ", max bounces " << kMaxBounces << ", duration "
+                  << (options.neon ? 0.3f : kDurationSec) << " s, air 20 C / 50 %\n"
                   << "Repeats " << options.repeats << ", warmup " << options.warmup
                   << (options.profile ? ", profile" : "")
                   << (options.audio ? ", audio" : ", no audio") << "\n";

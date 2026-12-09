@@ -6,13 +6,11 @@
 #include "acoustics/PacketGeometry8.h"
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <vector>
 
 namespace acoustics::simd {
@@ -395,112 +393,7 @@ static_assert(offsetof(RayBatch8, energy) % 32 == 0, "RayBatch8::energy must be 
 static_assert(offsetof(RayBatch8, distanceTraveled) % 32 == 0, "RayBatch8::distanceTraveled must be 32-byte aligned");
 static_assert(offsetof(RayBatch8, bounceCount) % 32 == 0, "RayBatch8::bounceCount must be 32-byte aligned");
 
-struct Shoebox {
-    AABB bounds;
-    std::array<uint32_t, 6> material{};
-};
-
-std::optional<Shoebox> DetectShoebox(const BVH& bvh) {
-    const auto& triangles = bvh.GetTriangles();
-    if (triangles.size() != 12)
-        return std::nullopt;
-
-    Shoebox room{bvh.GetBounds()};
-    const auto& lo = room.bounds.min;
-    const auto& hi = room.bounds.max;
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!std::isfinite(lo[axis]) || !std::isfinite(hi[axis]) || !(lo[axis] < hi[axis]))
-            return std::nullopt;
-    }
-
-    std::array<unsigned, 6> faceMask{};
-    std::array<unsigned, 6> faceCount{};
-    for (const auto& tri : triangles) {
-        int axis = 0;
-        while (axis < 3 && std::abs(tri.normal[axis]) != 1.0f)
-            ++axis;
-        if (axis == 3 || tri.area <= 0.0f)
-            return std::nullopt;
-        const int u = (axis + 1) % 3;
-        const int v = (axis + 2) % 3;
-        const bool upper = tri.v0[axis] == hi[axis];
-        const float plane = upper ? hi[axis] : lo[axis];
-        const int face = 2 * axis + static_cast<int>(upper);
-        unsigned corners = 0;
-        for (glm::vec3 point : {tri.v0, tri.v1, tri.v2}) {
-            if (point[axis] != plane || (point[u] != lo[u] && point[u] != hi[u]) ||
-                (point[v] != lo[v] && point[v] != hi[v]))
-                return std::nullopt;
-            const int corner = static_cast<int>(point[u] == hi[u])
-                + 2 * static_cast<int>(point[v] == hi[v]);
-            corners |= 1u << corner;
-        }
-        if (std::popcount(corners) != 3 || faceCount[face] == 2)
-            return std::nullopt;
-        if (faceCount[face] == 0) {
-            faceMask[face] = corners;
-            room.material[face] = tri.materialId;
-        } else {
-            const unsigned shared = corners & faceMask[face];
-            if ((shared != 0b1001u && shared != 0b0110u) ||
-                room.material[face] != tri.materialId)
-                return std::nullopt;
-        }
-        ++faceCount[face];
-    }
-    return room;
-}
-
-// Inside a verified shoebox, the first outgoing plane is the closest face.
-// Near edges, outside the room and near distance cutoffs use the triangle BVH.
-uint32_t TraceShoebox8(const RayBatch8& batch, const Shoebox& room, Float8 tMin,
-                       const float* maxDistance, float* segments,
-                       float* nx, float* ny, float* nz, uint32_t* materials) {
-    const Float8 zero = Float8::Zero();
-    const Float8 one = Float8::Set1(1.0f);
-    const Float8 origins[] = {Float8::Load(batch.ox), Float8::Load(batch.oy), Float8::Load(batch.oz)};
-    const Float8 inverse[] = {Float8::Load(batch.ix), Float8::Load(batch.iy), Float8::Load(batch.iz)};
-    Float8 upper[3];
-    Float8 distances[3];
-    Float8 inside = packet_geometry::LaneMask8(batch.activeMask);
-    for (int axis = 0; axis < 3; ++axis) {
-        const Float8 lo = Float8::Set1(room.bounds.min[axis]);
-        const Float8 hi = Float8::Set1(room.bounds.max[axis]);
-        upper[axis] = inverse[axis] > zero;
-        distances[axis] = (Blend(upper[axis], hi, lo) - origins[axis]) * inverse[axis];
-        inside = inside & (origins[axis] > lo) & (origins[axis] < hi);
-    }
-
-    const Float8 nearest = Min(distances[0], Min(distances[1], distances[2]));
-    const Float8 margin = Float8::Set1(8.0f * std::numeric_limits<float>::epsilon()) * Max(nearest, one);
-    const Float8 threshold = nearest + margin;
-    const Float8 valid = inside & (nearest > tMin + margin) & (threshold < Float8::Load(maxDistance));
-    const Float8 x = valid & (distances[1] > threshold) & (distances[2] > threshold);
-    const Float8 y = valid & (distances[0] > threshold) & (distances[2] > threshold);
-    const Float8 z = valid & (distances[0] > threshold) & (distances[1] > threshold);
-    const Float8 hit = x | y | z;
-    const uint32_t mask = static_cast<uint32_t>(MoveMask(hit));
-    if (mask == 0)
-        return 0;
-
-    Blend(hit, nearest, zero).Store(segments);
-    (x & Blend(upper[0], -one, one)).Store(nx);
-    (y & Blend(upper[1], -one, one)).Store(ny);
-    (z & Blend(upper[2], -one, one)).Store(nz);
-    const Float8 upperFace = (x & upper[0]) | (y & upper[1]) | (z & upper[2]);
-    const __m256i face = _mm256_or_si256(
-        _mm256_or_si256(_mm256_and_si256(_mm256_castps_si256(y.v), _mm256_set1_epi32(2)),
-                        _mm256_and_si256(_mm256_castps_si256(z.v), _mm256_set1_epi32(4))),
-        _mm256_and_si256(_mm256_castps_si256(upperFace.v), _mm256_set1_epi32(1)));
-    const auto& ids = room.material;
-    const __m256i values = _mm256_setr_epi32(
-        static_cast<int>(ids[0]), static_cast<int>(ids[1]), static_cast<int>(ids[2]),
-        static_cast<int>(ids[3]), static_cast<int>(ids[4]), static_cast<int>(ids[5]), 0, 0);
-    _mm256_store_si256(reinterpret_cast<__m256i*>(materials), _mm256_permutevar8x32_epi32(values, face));
-    return mask;
-}
-
-// Closest-hit output for the direct experiment. Equal-distance candidates
+// Closest-hit output for small scenes. Equal-distance candidates
 // defer to BVH4 so it retains its traversal-dependent tie rule.
 uint32_t TraceDirect8(const RayBatch8& batch, const std::vector<AcousticTriangle>& triangles,
                       const std::vector<packet_geometry::TriangleEdges>& edges, Float8 tMin,
@@ -1061,9 +954,8 @@ void TraceRayRangeAvx2(
     const auto& triPackets = bvh.GetTrianglePackets();
     const auto& multiLeaves = bvh.GetMultiPacketLeaves();
     const auto& triangles = bvh.GetTriangles();
-    const auto shoebox = settings.experimentalShoeboxGeometry ? DetectShoebox(bvh) : std::nullopt;
     std::vector<packet_geometry::TriangleEdges> directEdges;
-    if (settings.experimentalPacketGeometry && triangles.size() <= 12) {
+    if (settings.enableSmallScenePacketGeometry && triangles.size() <= 12) {
         directEdges.reserve(triangles.size());
         for (const AcousticTriangle& triangle : triangles)
             directEdges.emplace_back(triangle);
@@ -1214,11 +1106,7 @@ void TraceRayRangeAvx2(
         {
             ACOUSTICS_PROFILE_PHASE(geometry);
             uint32_t m = batch.activeMask;
-            if (shoebox) {
-                hitMask = TraceShoebox8(batch, *shoebox, offset8, maxTArr,
-                                        segmentArr, nxArr, nyArr, nzArr, matIdArr);
-                m &= ~hitMask;
-            } else if (!directEdges.empty()) {
+            if (!directEdges.empty()) {
                 Float8::Load(maxTArr).Store(segmentArr);
                 hitMask = TraceDirect8(batch, triangles, directEdges, offset8,
                                        segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
@@ -1313,44 +1201,25 @@ void TraceRayRangeAvx2(
         const Float8 xi2 = rng.NextFloat();
         const Float8 xiRR = rng.NextFloat();
 
-        Float8 scatter;
+        alignas(32) float matRefl[7][8]{};
+        alignas(32) float scatterArr[8]{};
+        uint32_t hitIter = batch.activeMask;
+        while (hitIter != 0u) {
+            const int lane = std::countr_zero(hitIter);
+            hitIter &= hitIter - 1u;
+            const uint32_t id = matIdArr[lane];
+            const size_t cacheIdx = (id < matCount) ? static_cast<size_t>(id) : matCount;
+            const OctaveBands& refl = matReflCache[cacheIdx];
+            for (int b = 0; b < 7; ++b) {
+                matRefl[b][lane] = refl[b];
+            }
+            scatterArr[lane] = matScatterCache[cacheIdx];
+        }
         Float8 currentMax = Float8::Zero();
-        const uint32_t firstId = matIdArr[std::countr_zero(batch.activeMask)];
-        const size_t firstIndex = firstId < matCount ? firstId : matCount;
-        const bool shared = settings.experimentalSharedMaterial &&
-            (batch.activeMask & ~static_cast<uint32_t>(MoveMask(Float8(_mm256_castsi256_ps(
-                _mm256_cmpeq_epi32(
-                    _mm256_load_si256(reinterpret_cast<const __m256i*>(matIdArr)),
-                    _mm256_set1_epi32(static_cast<int>(firstId)))))))) == 0u;
-        if (shared) {
-            const OctaveBands& reflected = matReflCache[firstIndex];
-            for (int b = 0; b < 7; ++b) {
-                const Float8 e = Float8::Load(batch.energy[b]) * Float8::Set1(reflected[b]);
-                e.Store(batch.energy[b]);
-                currentMax = (b == 0) ? e : Max(currentMax, e);
-            }
-            scatter = Float8::Set1(matScatterCache[firstIndex]);
-        } else {
-            alignas(32) float matRefl[7][8]{};
-            alignas(32) float scatterArr[8]{};
-            uint32_t hitIter = batch.activeMask;
-            while (hitIter != 0u) {
-                const int lane = std::countr_zero(hitIter);
-                hitIter &= hitIter - 1u;
-                const uint32_t id = matIdArr[lane];
-                const size_t cacheIdx = (id < matCount) ? static_cast<size_t>(id) : matCount;
-                const OctaveBands& refl = matReflCache[cacheIdx];
-                for (int b = 0; b < 7; ++b) {
-                    matRefl[b][lane] = refl[b];
-                }
-                scatterArr[lane] = matScatterCache[cacheIdx];
-            }
-            for (int b = 0; b < 7; ++b) {
-                const Float8 e = Float8::Load(batch.energy[b]) * Float8::Load(matRefl[b]);
-                e.Store(batch.energy[b]);
-                currentMax = (b == 0) ? e : Max(currentMax, e);
-            }
-            scatter = Float8::Load(scatterArr);
+        for (int b = 0; b < 7; ++b) {
+            const Float8 e = Float8::Load(batch.energy[b]) * Float8::Load(matRefl[b]);
+            e.Store(batch.energy[b]);
+            currentMax = (b == 0) ? e : Max(currentMax, e);
         }
 
         // Russian roulette (unbiased termination below -60 dB).
@@ -1387,7 +1256,7 @@ void TraceRayRangeAvx2(
         Float8 specX, specY, specZ;
         Reflect8(curDx, curDy, curDz, nx, ny, nz, ndotd, specX, specY, specZ);
 
-        const Float8 isDiffuse = xiScatter < scatter;
+        const Float8 isDiffuse = xiScatter < Float8::Load(scatterArr);
         Float8 nextDx = specX;
         Float8 nextDy = specY;
         Float8 nextDz = specZ;
