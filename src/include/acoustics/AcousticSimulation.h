@@ -176,6 +176,8 @@ struct AirConditions {
 /// How independent ray blocks are handed to OpenMP workers.
 /// Static is one contiguous range per thread when parallelChunkSize is 0.
 /// Dynamic and guided schedule fixed-size blocks (default 256 rays).
+enum class Sse2TraceMode { Original, Acoustic, Geometry, Optimized, Packet };
+
 enum class WorkSchedule {
     Static,
     Dynamic,
@@ -246,6 +248,10 @@ bool enableDirectSound = false;
     static constexpr uint32_t DefaultDirectPacketTriangleLimit = 24;
     uint32_t directPacketTriangleLimit = DefaultDirectPacketTriangleLimit;
     bool enableLeanBvh4 = false;
+    // Direct four-ray packets for small scenes, with the original BVH4
+    // worker for larger scenes and ordered debug paths.
+    static constexpr Sse2TraceMode DefaultSse2TraceMode = Sse2TraceMode::Packet;
+    Sse2TraceMode sse2TraceMode = DefaultSse2TraceMode;
 
     // Diagnostic Serial mode using the SIMD per-ray RNG and bounce draw order.
     bool matchSimdRandomDraws = false;

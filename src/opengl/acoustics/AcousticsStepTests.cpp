@@ -1126,6 +1126,27 @@ void TestSimdRngAndAvx2RayBatch() {
         }
     }
 
+    if (acoustics::CpuSupportsSse2()) {
+        using Mode = acoustics::Sse2TraceMode;
+        for (uint32_t count : {1u, 3u, 4u, 5u, 1003u}) {
+            acoustics::Settings cfg;
+            cfg.backend = acoustics::ExecutionBackend::Sse2;
+            cfg.enableDirectSound = true;
+            cfg.raysPerSource = count;
+            cfg.sse2TraceMode = Mode::Original;
+            acoustics::Echogram baseline(cfg.maxDuration);
+            const auto reference = simulator.Run({omni}, listener, baseline, cfg);
+            for (const auto mode : {Mode::Optimized, Mode::Packet}) {
+                cfg.sse2TraceMode = mode;
+                acoustics::Echogram candidate(cfg.maxDuration);
+                const auto result = simulator.Run({omni}, listener, candidate, cfg);
+                Expect(statsEqual(reference, result) && echogramsNear(baseline, candidate, 1e-6f),
+                       "SSE2 variant matches reference for " + std::to_string(count) + " rays, mode="
+                           + std::to_string(static_cast<int>(mode)));
+            }
+        }
+    }
+
     // 2. Compare physics with common random draws and the accurate omni emission.
     // The regular Serial stream is exercised independently by the validation suite.
     {

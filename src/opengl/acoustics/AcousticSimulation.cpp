@@ -1,5 +1,7 @@
 #include "acoustics/SimdProfile.h"
 #include "acoustics/AcousticSimulation.h"
+#include "acoustics/BVHTraversal.h"
+#include "acoustics/PacketGeometry4.h"
 #include "acoustics/SimdMath.h"
 #include "acoustics/SimdRng.h"
 #include "core/Camera.h"
@@ -756,7 +758,8 @@ void Settings::SetAirConditions(const AirConditions& air) {
 // DIO 3 - GLAVNI ALGORITAM SIMULACIJE (Simulator::Run + TraceRayRangeSse2)
 // ===========================================================================
 
-void TraceRayRangeSse2(
+template <bool CacheAcoustics, bool LeanGeometry, bool Packet>
+static void TraceRayRangeSse2Impl(
     uint32_t sourceIndex,
     uint32_t beginRay,
     uint32_t endRay,
@@ -790,11 +793,20 @@ void TraceRayRangeSse2(
     const bool hasAirAbsorption = cfg.airAbsorption.MaxEnergy() > 0.0f;
     const bool skipDirectOnBounce0 = cfg.enableDirectSound && (source.pattern == Source::Pattern::Omni);
 
-    for (uint32_t i = beginRay; i < endRay; ++i) {
-        const bool capturePath = outDebugSegments && detail::ShouldCaptureDebugRay(i, cfg.raysPerSource);
+    SimulationPrep prep;
+    if constexpr (CacheAcoustics) {
+        prep = PrepareSimulation(receiver, cfg, materials);
+#if ACOUSTICS_HAS_SSE2
+        using simd::Float4;
+        for (int band : {0, 4})
+            Float4::Max(Float4::Zero(), Float4::Load(cfg.airAbsorption.values.data() + band))
+                .Store(prep.clampedAir.values.data() + band);
+#endif
+    }
+
+    const auto emit = [&](uint32_t i, simd::SimdRngScalar& rng) {
         ++outStats.emitted;
 
-        simd::SimdRngScalar rng;
         rng.Seed(cfg.randomSeed, sourceIndex, i);
 
         glm::vec3 rayOrigin = source.position;
@@ -811,91 +823,212 @@ void TraceRayRangeSse2(
             SampleParallelRay(source, i, cfg.raysPerSource, rayOrigin, rayDirection);
         }
 
-        AcousticRay ray(rayOrigin, rayDirection, rayEnergy);
+        return AcousticRay(rayOrigin, rayDirection, rayEnergy);
+    };
 
-        for (;;) {
-            if (ray.bounceCount > cfg.maxBounces) {
-                break;
-            }
 
-            const float remainingDistance = cfg.speedOfSound * cfg.maxDuration - ray.distanceTraveled;
-            if (remainingDistance <= 0.0f) {
-                break;
-            }
+    const auto step = [&](AcousticRay& ray, simd::SimdRngScalar& rng, bool capturePath,
+                          bool hasHit, float segment, const glm::vec3& hitNormal,
+                          uint32_t hitMaterialId) {
+        if (capturePath) {
+            outDebugSegments->push_back({ray.origin, ray.PointAt(segment), ray.bounceCount});
+        }
 
-            const float maxT = std::min(remainingDistance, cfg.maxSegmentDistance);
-            float hitDistance = maxT;
-            glm::vec3 hitNormal{0.0f};
-            uint32_t hitMaterialId = 0;
-            bool hasHit;
-            {
-                ACOUSTICS_PROFILE_PHASE(geometry);
-                hasHit = bvh.IntersectBVH4(
-                    ray.origin, ray.direction, ray.invDirection,
-                    cfg.rayOffset, maxT, hitDistance, hitNormal, hitMaterialId
-                );
-            }
-            const float segment = hasHit ? hitDistance : maxT;
+        ++outStats.segments;
 
-            if (capturePath) {
-                outDebugSegments->push_back({ray.origin, ray.PointAt(segment), ray.bounceCount});
-            }
+        if (!skipDirectOnBounce0 || ray.bounceCount > 0) {
+            ACOUSTICS_PROFILE_PHASE(receiver);
+            CheckReceiver(ray, segment, receiverCache, cfg, outEchogram, outStats);
+        }
 
-            ++outStats.segments;
-
-            if (!skipDirectOnBounce0 || ray.bounceCount > 0) {
-                ACOUSTICS_PROFILE_PHASE(receiver);
-                CheckReceiver(ray, segment, receiverCache, cfg, outEchogram, outStats);
-            }
-
-            ray.Advance(segment);
-            if (hasAirAbsorption) {
+        ray.Advance(segment);
+        if constexpr (!CacheAcoustics) {
+            if (hasAirAbsorption)
                 ray.energy = AttenuateSse2(ray.energy, segment, cfg.airAbsorption);
+        }
+
+        if (!hasHit) {
+            ++outStats.escaped;
+            return false;
+        }
+
+        ++outStats.surfaceHits;
+
+        if (ray.bounceCount >= cfg.maxBounces) {
+            return false;
+        }
+
+        // Draw fixed 4 random values per bounce to match SimdRng8 stream parity.
+        const float xiScatter = rng.NextFloat();
+        const float xi1 = rng.NextFloat();
+        const float xi2 = rng.NextFloat();
+        const float xiRR = rng.NextFloat();
+
+        float scattering;
+        if constexpr (CacheAcoustics) {
+            const bool known = hitMaterialId < prep.reflectedEnergy.size();
+            const OctaveBands& reflection = known ? prep.reflectedEnergy[hitMaterialId] : prep.fallbackReflected;
+            scattering = known ? prep.clampedScattering[hitMaterialId] : prep.fallbackScattering;
+#if ACOUSTICS_HAS_SSE2
+            using simd::Float4;
+            ACOUSTICS_PROFILE_PHASE(attenuation);
+            Float4 lo = Float4::Load(ray.energy.values.data());
+            Float4 hi = Float4::Load(ray.energy.values.data() + 4);
+            if (hasAirAbsorption) {
+                const Float4 distance = Float4::Set1(-std::max(0.0f, segment));
+                lo = lo * simd::Exp4(Float4::Load(prep.clampedAir.values.data()) * distance);
+                hi = hi * simd::Exp4(Float4::Load(prep.clampedAir.values.data() + 4) * distance);
             }
-
-            if (!hasHit) {
-                ++outStats.escaped;
-                break;
-            }
-
-            ++outStats.surfaceHits;
-
-            if (ray.bounceCount >= cfg.maxBounces) {
-                break;
-            }
-
-            // Draw fixed 4 random values per bounce to match SimdRng8 stream parity.
-            const float xiScatter = rng.NextFloat();
-            const float xi1 = rng.NextFloat();
-            const float xi2 = rng.NextFloat();
-            const float xiRR = rng.NextFloat();
-
+            (lo * Float4::Load(reflection.values.data())).Store(ray.energy.values.data());
+            const Float4 mask = simd::BitCastToFloat(simd::Int4::Set(-1, -1, -1, 0));
+            ((hi * Float4::Load(reflection.values.data() + 4)) & mask).Store(ray.energy.values.data() + 4);
+#else
+            if (hasAirAbsorption)
+                ray.energy = AttenuateSse2(ray.energy, segment, cfg.airAbsorption);
+            ray.energy *= reflection;
+#endif
+        } else {
             const AcousticMaterial& material = materials.GetMaterial(hitMaterialId);
             ray.energy *= material.ReflectedEnergy();
-
-            const glm::vec3 normal = SafeUnit(
-                glm::dot(hitNormal, ray.direction) < 0.0f ? hitNormal : -hitNormal,
-                {0.0f, 1.0f, 0.0f}
-            );
-            const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
-            const bool isDiffuse = xiScatter < std::clamp(material.scattering, 0.0f, 1.0f);
-            const glm::vec3 nextDirection = isDiffuse
-                ? SampleCosineHemisphere(normal, xi1, xi2)
-                : specularDir;
-
-            const float currentMax = MaxEnergy(ray.energy);
-            if (currentMax < rrThreshold) {
-                if (xiRR < cfg.russianRouletteProb) {
-                    ++outStats.russianRouletteKills;
-                    break;
-                }
-                ray.energy *= rrSurviveScale;
-            }
-
-            ray.origin += normal * cfg.rayOffset;
-            ray.SetDirection(nextDirection);
-            ++ray.bounceCount;
+            scattering = std::clamp(material.scattering, 0.0f, 1.0f);
         }
+
+        const glm::vec3 normal = SafeUnit(
+            glm::dot(hitNormal, ray.direction) < 0.0f ? hitNormal : -hitNormal,
+            {0.0f, 1.0f, 0.0f}
+        );
+        const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
+        const bool isDiffuse = xiScatter < scattering;
+        const glm::vec3 nextDirection = isDiffuse
+            ? SampleCosineHemisphere(normal, xi1, xi2)
+            : specularDir;
+
+        const float currentMax = MaxEnergy(ray.energy);
+        if (currentMax < rrThreshold) {
+            if (xiRR < cfg.russianRouletteProb) {
+                ++outStats.russianRouletteKills;
+                return false;
+            }
+            ray.energy *= rrSurviveScale;
+        }
+
+        ray.origin += normal * cfg.rayOffset;
+        ray.SetDirection(nextDirection);
+        ++ray.bounceCount;
+        return true;
+    };
+
+    const float maxPathLength = cfg.speedOfSound * cfg.maxDuration;
+    const auto intersectSingle = [&](const AcousticRay& ray, float maxT, AcousticHit& hit) {
+        if constexpr (LeanGeometry) {
+#if ACOUSTICS_HAS_SSE2
+            return bvh_detail::IntersectBVH4Core<false, false>(
+                bvh.GetBVH4Nodes(), bvh.GetTrianglePackets(), bvh.GetMultiPacketLeaves(),
+                ray.origin, ray.direction, ray.invDirection, cfg.rayOffset, maxT, hit);
+#endif
+        }
+        return bvh.IntersectBVH4(ray.origin, ray.direction, ray.invDirection, cfg.rayOffset,
+                                 maxT, hit.distance, hit.normal, hit.materialId);
+    };
+
+#if ACOUSTICS_HAS_SSE2
+    if constexpr (Packet) {
+        const auto& triangles = bvh.GetTriangles();
+        if (!outDebugSegments && triangles.size() <= 12) {
+            std::vector<packet_geometry::DirectTriangle4> geometry;
+            geometry.reserve(triangles.size());
+            for (const AcousticTriangle& triangle : triangles)
+                geometry.emplace_back(triangle);
+
+            for (uint32_t next = beginRay; next < endRay;) {
+                AcousticRay rays[4];
+                simd::SimdRngScalar states[4];
+                const uint32_t count = std::min<uint32_t>(4, endRay - next);
+                unsigned active = (1u << count) - 1;
+                for (uint32_t lane = 0; lane < count; ++lane)
+                    rays[lane] = emit(next++, states[lane]);
+
+                while (active != 0) {
+                    alignas(16) float limit[4]{};
+                    for (uint32_t lane = 0; lane < count; ++lane) {
+                        const float remaining = maxPathLength - rays[lane].distanceTraveled;
+                        if (remaining <= 0.0f || rays[lane].bounceCount > cfg.maxBounces)
+                            active &= ~(1u << lane);
+                        limit[lane] = std::min(remaining, cfg.maxSegmentDistance);
+                    }
+                    if (!active)
+                        break;
+
+                    ACOUSTICS_PROFILE_ADD(packets, 1);
+                    ACOUSTICS_PROFILE_ADD(fullPackets, active == 0xFu);
+                    ACOUSTICS_PROFILE_ADD(activeLanes, std::popcount(active));
+                    AcousticHit hits[4];
+                    unsigned ties;
+                    {
+                        ACOUSTICS_PROFILE_PHASE(geometry);
+                        ties = packet_geometry::IntersectDirect4(triangles, geometry, rays, limit, cfg.rayOffset, active, hits);
+                    }
+                    for (unsigned pending = active; pending != 0; pending &= pending - 1) {
+                        const unsigned lane = std::countr_zero(pending);
+                        AcousticHit& hit = hits[lane];
+                        const bool found = (ties & (1u << lane)) != 0
+                            ? intersectSingle(rays[lane], limit[lane], hit) : hit.HasHit();
+                        if (!step(rays[lane], states[lane], false, found,
+                                  found ? hit.distance : limit[lane], hit.normal, hit.materialId))
+                            active &= ~(1u << lane);
+                    }
+                }
+            }
+            return;
+        }
+    }
+#endif
+
+    for (uint32_t i = beginRay; i < endRay; ++i) {
+        const bool capturePath = outDebugSegments && detail::ShouldCaptureDebugRay(i, cfg.raysPerSource);
+        simd::SimdRngScalar rng;
+        AcousticRay ray = emit(i, rng);
+        for (;;) {
+            const float remaining = maxPathLength - ray.distanceTraveled;
+            if (remaining <= 0.0f || ray.bounceCount > cfg.maxBounces)
+                break;
+            const float maxT = std::min(remaining, cfg.maxSegmentDistance);
+            AcousticHit hit;
+            bool found;
+            {
+                ACOUSTICS_PROFILE_PHASE(geometry);
+                found = intersectSingle(ray, maxT, hit);
+            }
+            if (!step(ray, rng, capturePath, found, found ? hit.distance : maxT, hit.normal, hit.materialId))
+                break;
+        }
+    }
+}
+
+void TraceRayRangeSse2(
+    uint32_t sourceIndex, uint32_t beginRay, uint32_t endRay, const Source& source,
+    const Receiver& receiver, const BVH& bvh, const AcousticMaterialLibrary& materials,
+    const Settings& cfg, Echogram& outEchogram, TraceStats& outStats,
+    std::vector<RayDebugSegment>* outDebugSegments
+) {
+    const auto run = [&]<bool Cache, bool Lean, bool Packet>() {
+        TraceRayRangeSse2Impl<Cache, Lean, Packet>(sourceIndex, beginRay, endRay, source, receiver,
+            bvh, materials, cfg, outEchogram, outStats, outDebugSegments);
+    };
+    switch (cfg.sse2TraceMode) {
+        case Sse2TraceMode::Original: run.operator()<false, false, false>(); break;
+        case Sse2TraceMode::Acoustic: run.operator()<true, false, false>(); break;
+        case Sse2TraceMode::Geometry: run.operator()<false, true, false>(); break;
+        case Sse2TraceMode::Optimized: run.operator()<true, true, false>(); break;
+        case Sse2TraceMode::Packet:
+#if ACOUSTICS_HAS_SSE2
+            if (!outDebugSegments && bvh.GetTriangleCount() <= 12) {
+                run.operator()<true, true, true>();
+                break;
+            }
+#endif
+            run.operator()<false, false, false>();
+            break;
     }
 }
 

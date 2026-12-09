@@ -219,3 +219,17 @@ option(ACOUSTICS_ENABLE_SIMD_PROFILE "Instrument SIMD trace phases and lane occu
 if(ACOUSTICS_ENABLE_SIMD_PROFILE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE ACOUSTICS_SIMD_PROFILE=1)
 endif()
+
+# The GNU/Clang baseline worker and its geometry/material helpers target x86-64
+# with SSE2, independently of the flags on the AVX2 translation unit.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" AND
+   NOT MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_property(SOURCE
+        opengl/acoustics/AcousticSimulation.cpp
+        opengl/acoustics/BVH.cpp
+        opengl/acoustics/AcousticMaterial.cpp
+        opengl/acoustics/DirectSound.cpp
+        APPEND PROPERTY COMPILE_OPTIONS
+        -march=x86-64 -mno-sse3 -mno-avx -mno-fma
+    )
+endif()

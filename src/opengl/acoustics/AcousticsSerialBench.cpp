@@ -64,6 +64,7 @@ struct Options {
     bool openmpMatrix = false;
     bool packetGeometry = true;
     bool lean = false;
+    acoustics::Sse2TraceMode sse2Mode = acoustics::Settings::DefaultSse2TraceMode;
     bool fastSlabs = false;
     bool packetBvh = false;
     bool matchedRng = false;
@@ -129,6 +130,7 @@ void PrintUsage() {
         << "  --bisect N --direct-limit N   bisect walls or override direct-kernel threshold\n"
         << "  --panels N    add deterministic interior baffles (up to 24)\n"
         << "  --packet-bvh --fast-slabs --min-lanes N   configure packet traversal\n"
+        << "  --sse2-mode MODE   original, acoustic, geometry, optimized, or packet\n"
         << "  --lean-bvh4 --original-bvh4  compare closest-hit outputs\n"
         << "  --bvh4       force BVH4 for AVX2 trace comparisons\n"
         << "  --neon PATH  load the Neon City glTF geometry\n"
@@ -223,6 +225,23 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
                 options.warmup = 0;
             else
                 options.warmup = static_cast<int>(warmup);
+            continue;
+        }
+        if (arg == "--sse2-mode") {
+            const char* value = requireValue("--sse2-mode");
+            if (!value)
+                return false;
+            using Mode = acoustics::Sse2TraceMode;
+            const std::string_view mode(value);
+            if (mode == "original") options.sse2Mode = Mode::Original;
+            else if (mode == "acoustic") options.sse2Mode = Mode::Acoustic;
+            else if (mode == "geometry") options.sse2Mode = Mode::Geometry;
+            else if (mode == "optimized") options.sse2Mode = Mode::Optimized;
+            else if (mode == "packet") options.sse2Mode = Mode::Packet;
+            else {
+                error = "Unknown SSE2 mode: " + std::string(mode);
+                return false;
+            }
             continue;
         }
         if (arg == "--original-bvh4") {
@@ -416,6 +435,7 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     settings.enableSmallScenePacketGeometry = options.packetGeometry;
     settings.directPacketTriangleLimit = options.directLimit;
     settings.enableLeanBvh4 = options.lean;
+    settings.sse2TraceMode = options.sse2Mode;
     settings.packetBvhFastSlabs = options.fastSlabs;
     settings.enablePacketBvh = options.packetBvh;
     settings.packetBvhMinLanes = options.minLanes;
