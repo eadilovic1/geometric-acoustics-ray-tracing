@@ -30,7 +30,7 @@
 
 namespace {
 
-constexpr uint32_t kSeed = 42;
+uint32_t g_seed = 42;
 constexpr uint32_t kMaxBounces = 50;
 constexpr float kDurationSec = 2.0f;
 constexpr double kProfileTargetSec = 3.0;
@@ -63,6 +63,16 @@ struct Options {
     std::string schedule = "static";
     bool openmpMatrix = false;
     bool packetGeometry = true;
+    bool lean = false;
+    bool fastSlabs = false;
+    bool packetBvh = false;
+    bool matchedRng = false;
+    bool matchedEmission = false;
+    bool directOnly = false;
+    uint32_t minLanes = 1;
+    uint32_t directLimit = acoustics::Settings::DefaultDirectPacketTriangleLimit;
+    uint32_t bisections = 0;
+    uint32_t panels = 0;
     std::optional<std::filesystem::path> neon;
     std::optional<std::filesystem::path> csv;
     std::optional<std::filesystem::path> summary;
@@ -114,6 +124,12 @@ void PrintUsage() {
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
         << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n"
+        << "  --seed N --matched-rng   configure seed or match SIMD bounce draws in Serial\n"
+        << "  --matched-emission --direct-only   match SIMD omni emission or disable bounces\n"
+        << "  --bisect N --direct-limit N   bisect walls or override direct-kernel threshold\n"
+        << "  --panels N    add deterministic interior baffles (up to 24)\n"
+        << "  --packet-bvh --fast-slabs --min-lanes N   configure packet traversal\n"
+        << "  --lean-bvh4 --original-bvh4  compare closest-hit outputs\n"
         << "  --bvh4       force BVH4 for AVX2 trace comparisons\n"
         << "  --neon PATH  load the Neon City glTF geometry\n"
         << "  --openmp       trace with OpenMP using --threads and --schedule\n"
@@ -207,6 +223,51 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
                 options.warmup = 0;
             else
                 options.warmup = static_cast<int>(warmup);
+            continue;
+        }
+        if (arg == "--original-bvh4") {
+            options.packetGeometry = false;
+            options.lean = false;
+            continue;
+        }
+        if (arg == "--lean-bvh4") {
+            options.lean = true;
+            options.packetGeometry = false;
+            continue;
+        }
+        if (arg == "--fast-slabs") {
+            options.fastSlabs = true;
+            continue;
+        }
+        if (arg == "--packet-bvh") {
+            options.packetBvh = true;
+            continue;
+        }
+        if (arg == "--matched-emission") {
+            options.matchedEmission = true;
+            continue;
+        }
+        if (arg == "--direct-only") {
+            options.directOnly = true;
+            continue;
+        }
+        if (arg == "--matched-rng") {
+            options.matchedRng = true;
+            continue;
+        }
+        if (arg == "--seed" || arg == "--bisect" || arg == "--direct-limit" || arg == "--min-lanes" || arg == "--panels") {
+            const char* value = requireValue(arg.c_str());
+            uint32_t n = 0;
+            if (!value || !ParseUint(value, n) || (arg == "--bisect" && n > 10) ||
+                (arg == "--min-lanes" && n > 8) || (arg == "--panels" && n > 24)) {
+                error = "Invalid value for " + arg;
+                return false;
+            }
+            if (arg == "--seed") g_seed = n;
+            if (arg == "--bisect") options.bisections = n;
+            if (arg == "--direct-limit") options.directLimit = n;
+            if (arg == "--min-lanes") options.minLanes = n;
+            if (arg == "--panels") options.panels = n;
             continue;
         }
         if (arg == "--bvh4") {
@@ -348,11 +409,18 @@ acoustics::WorkSchedule ParseSchedule(const std::string& name) {
 acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const Options& options) {
     acoustics::Settings settings;
     settings.raysPerSource = rays;
-    settings.maxBounces = kMaxBounces;
+    settings.maxBounces = options.directOnly ? 0 : kMaxBounces;
     settings.maxDuration = options.neon ? 0.3f : kDurationSec;
-    settings.randomSeed = kSeed;
+    settings.randomSeed = g_seed;
     settings.backend = variant.backend;
     settings.enableSmallScenePacketGeometry = options.packetGeometry;
+    settings.directPacketTriangleLimit = options.directLimit;
+    settings.enableLeanBvh4 = options.lean;
+    settings.packetBvhFastSlabs = options.fastSlabs;
+    settings.enablePacketBvh = options.packetBvh;
+    settings.packetBvhMinLanes = options.minLanes;
+    settings.matchSimdRandomDraws = options.matchedRng;
+    settings.matchSimdOmniEmission = options.matchedEmission;
     settings.enableOpenMP = variant.openmp;
     settings.numThreads = variant.threads;
     settings.workSchedule = variant.schedule;
@@ -406,6 +474,44 @@ void BuildRoom(AcousticSceneGeometry& room, uint32_t materialId, uint32_t subdiv
 void BuildScene(AcousticSceneGeometry& geometry, uint32_t materialId, const Options& options) {
     if (!options.neon) {
         BuildRoom(geometry, materialId, options.subdivisions);
+        for (uint32_t depth = 0; depth < options.bisections; ++depth) {
+            const auto triangles = geometry.GetTriangles();
+            geometry.Clear();
+            for (const auto& tri : triangles) {
+                const glm::vec3 points[] = {tri.v0, tri.v1, tri.v2};
+                int edge = 0;
+                float longest = -1.0f;
+                for (int i = 0; i < 3; ++i) {
+                    const auto delta = points[(i + 1) % 3] - points[i];
+                    const float length = glm::dot(delta, delta);
+                    if (length > longest) {
+                        longest = length;
+                        edge = i;
+                    }
+                }
+                const auto a = points[edge];
+                const auto b = points[(edge + 1) % 3];
+                const auto c = points[(edge + 2) % 3];
+                const auto midpoint = (a + b) * 0.5f;
+                geometry.AddTriangle(a, midpoint, c, tri.materialId);
+                geometry.AddTriangle(midpoint, b, c, tri.materialId);
+            }
+            geometry.Finalize();
+            geometry.SetExplicitVolume(kRoomDimensions.x * kRoomDimensions.y * kRoomDimensions.z);
+        }
+        for (uint32_t i = 0; i < options.panels; ++i) {
+            const float x = -4.0f + 1.5f * static_cast<float>(i % 6);
+            const float z = -3.0f + 1.6f * static_cast<float>(i / 6);
+            const glm::vec3 a(x, 0.35f, z);
+            const glm::vec3 across = i % 2 == 0 ? glm::vec3(0.6f, 0.0f, 0.0f)
+                                               : glm::vec3(0.0f, 0.0f, 0.6f);
+            const glm::vec3 up(0.0f, 1.1f, 0.0f);
+            geometry.AddQuad(a, a + across, a + across + up, a + up, materialId);
+        }
+        if (options.panels != 0) {
+            geometry.Finalize();
+            geometry.SetExplicitVolume(kRoomDimensions.x * kRoomDimensions.y * kRoomDimensions.z);
+        }
         return;
     }
 
@@ -544,12 +650,12 @@ public:
         if (!stream_)
             return;
         for (size_t i = 0; i < timings.size(); ++i) {
-            samples_ << row.variant << ',' << row.threads << ',' << row.rays << ',' << kSeed
+            samples_ << row.variant << ',' << row.threads << ',' << row.rays << ',' << g_seed
                      << ',' << row.phase << ',' << i + 1 << ','
                      << std::fixed << std::setprecision(6) << timings[i] << '\n';
         }
         stream_ << std::fixed
-                << row.variant << ',' << row.threads << ',' << row.rays << ',' << kSeed << ',' << row.phase << ',' << row.repeats << ','
+                << row.variant << ',' << row.threads << ',' << row.rays << ',' << g_seed << ',' << row.phase << ',' << row.repeats << ','
                 << std::setprecision(6) << row.moments.mean << ','
                 << row.moments.median << ','
                 << row.moments.minimum << ','
@@ -592,7 +698,7 @@ bool RunRayCount(
     const std::vector<acoustics::Source> sources{source};
 
     std::cout << std::fixed << std::setprecision(3)
-              << "\n[" << variantLabel << "] Rays " << rays << "  seed " << kSeed
+              << "\n[" << variantLabel << "] Rays " << rays << "  seed " << g_seed
               << "  speed " << settings.speedOfSound << " m/s\n";
 
     AcousticSceneGeometry scratch;
@@ -663,7 +769,7 @@ bool RunRayCount(
             std::cout << "  reduction-order energy drift " << std::setprecision(17) << energyDelta << "\n";
             return true;
         }
-        std::cerr << "Result changed between passes with seed " << kSeed << " and " << rays << " rays\n"
+        std::cerr << "Result changed between passes with seed " << g_seed << " and " << rays << " rays\n"
                   << "  emitted " << expected->stats.emitted << " vs " << fingerprint.stats.emitted
                   << "  earHits " << expected->stats.earHits << " vs " << fingerprint.stats.earHits
                   << "  energy " << std::setprecision(17) << expected->energy << " vs " << fingerprint.energy << "\n";
@@ -928,8 +1034,8 @@ int main(int argc, char** argv) {
         std::cout << std::fixed << std::setprecision(3);
         std::cout << "AcousticsSerialBench\n";
         if (options.neon) {
-            if (options.subdivisions != 0)
-                throw std::invalid_argument("--subdivide applies only to the shoebox scene");
+            if (options.subdivisions != 0 || options.bisections != 0 || options.panels != 0)
+                throw std::invalid_argument("Wall splits and panels apply only to the shoebox scene");
             std::cout << "Neon City " << *options.neon << ", Uniform02\n";
         } else {
             std::cout << "Shoebox " << kRoomDimensions.x << " x " << kRoomDimensions.y << " x " << kRoomDimensions.z
@@ -942,7 +1048,7 @@ int main(int argc, char** argv) {
                   << "), power 3\n"
                   << "Listener (" << listener.headCenter.x << ", " << listener.headCenter.y << ", "
                   << listener.headCenter.z << "), head shadow on\n"
-                  << "Seed " << kSeed << ", max bounces " << kMaxBounces << ", duration "
+                  << "Seed " << g_seed << ", max bounces " << (options.directOnly ? 0 : kMaxBounces) << ", duration "
                   << (options.neon ? 0.3f : kDurationSec) << " s, air 20 C / 50 %\n"
                   << "Repeats " << options.repeats << ", warmup " << options.warmup
                   << (options.profile ? ", profile" : "")

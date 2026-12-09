@@ -235,9 +235,21 @@ bool enableDirectSound = false;
     /// Rays per scheduled block. 0 selects an automatic size for workSchedule.
     uint32_t parallelChunkSize = 0;
 
-    /// Use the direct AVX2 ray-packet kernel for scenes with at most 12 triangles.
+    /// Use the direct AVX2 ray-packet kernel for small scenes.
     /// Disable to measure or reproduce the BVH4 trace on the same inputs.
     bool enableSmallScenePacketGeometry = true;
+
+    // Optional modes for comparative geometry experiments.
+    bool enablePacketBvh = false;
+    bool packetBvhFastSlabs = false;
+    uint32_t packetBvhMinLanes = 1;
+    static constexpr uint32_t DefaultDirectPacketTriangleLimit = 24;
+    uint32_t directPacketTriangleLimit = DefaultDirectPacketTriangleLimit;
+    bool enableLeanBvh4 = false;
+
+    // Diagnostic Serial mode using the SIMD per-ray RNG and bounce draw order.
+    bool matchSimdRandomDraws = false;
+    bool matchSimdOmniEmission = false;
 };
 
 

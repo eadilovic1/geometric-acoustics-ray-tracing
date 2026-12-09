@@ -934,7 +934,7 @@ struct IndexRayCapture {
     }
 };
 
-template <typename Rng, typename CaptureFn>
+template <bool MatchedDraws = false, typename Rng, typename CaptureFn>
 void TraceScalarRange(
     const Source& source,
     uint32_t beginRay,
@@ -969,7 +969,9 @@ void TraceScalarRange(
         OctaveBands rayEnergy = rayInitialEnergy;
 
         if (source.pattern == Source::Pattern::Omni) {
-            rayDirection = SampleFibonacciSphere(i, cfg.raysPerSource);
+            rayDirection = cfg.matchSimdOmniEmission
+                ? SampleFibonacciSphereAccurate(i, cfg.raysPerSource)
+                : SampleFibonacciSphere(i, cfg.raysPerSource);
         } else if (source.pattern == Source::Pattern::Cone) {
             float falloff = 1.0f;
             rayDirection = SampleSpotConeWithRng(source, [&]() { return rng.NextFloat(); }, falloff);
@@ -1036,11 +1038,15 @@ void TraceScalarRange(
             );
             const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
             const bool isDiffuse = rng.NextFloat() < scattering;
-            // Draw xi1 then xi2 only for a diffuse bounce. Passing both calls as
-            // function arguments left their order unspecified and changed the
-            // sequential mt19937 stream relative to bd4548f.
             glm::vec3 nextDirection = specularDir;
-            if (isDiffuse) {
+            float roulette = 0.0f;
+            if constexpr (MatchedDraws) {
+                const float xi1 = rng.NextFloat();
+                const float xi2 = rng.NextFloat();
+                roulette = rng.NextFloat();
+                if (isDiffuse)
+                    nextDirection = SampleCosineHemisphere(normal, xi1, xi2);
+            } else if (isDiffuse) {
                 const float xi1 = rng.NextFloat();
                 const float xi2 = rng.NextFloat();
                 nextDirection = SampleCosineHemisphere(normal, xi1, xi2);
@@ -1048,7 +1054,7 @@ void TraceScalarRange(
 
             const float currentMax = MaxEnergy(ray.energy);
             if (currentMax < energyCutoff) {
-                if (rng.NextFloat() < cfg.russianRouletteProb) {
+                if ((MatchedDraws ? roulette : rng.NextFloat()) < cfg.russianRouletteProb) {
                     ++stats.russianRouletteKills;
                     break;
                 }
@@ -1372,7 +1378,8 @@ TraceStats Simulator::Run(
     std::mt19937 rng(cfg.randomSeed);
     const SimulationPrep prep = PrepareSimulation(receiver, cfg, materials_);
 
-    for (const auto& source : sources) {
+    for (size_t sourceIndex = 0; sourceIndex < sources.size(); ++sourceIndex) {
+        const auto& source = sources[sourceIndex];
         // Početna energija po zraci za ovaj izvor: E0 = power / N
         const OctaveBands rayInitialEnergy = source.power / static_cast<float>(cfg.raysPerSource);
         const float initialMaxEnergy = MaxEnergy(rayInitialEnergy);
@@ -1401,10 +1408,16 @@ TraceStats Simulator::Run(
             }
             return false;
         };
-        TraceScalarRange(
-            source, 0u, cfg.raysPerSource, prep, cfg, bvh_, sequentialRng, captureSerial,
-            echogram, stats, debugSegments
-        );
+        if (cfg.matchSimdRandomDraws) {
+            PerRayXorshift matched{};
+            matched.seed = cfg.randomSeed;
+            matched.sourceIndex = static_cast<uint32_t>(sourceIndex);
+            TraceScalarRange<true>(source, 0u, cfg.raysPerSource, prep, cfg, bvh_, matched,
+                                  captureSerial, echogram, stats, debugSegments);
+        } else {
+            TraceScalarRange(source, 0u, cfg.raysPerSource, prep, cfg, bvh_, sequentialRng,
+                             captureSerial, echogram, stats, debugSegments);
+        }
     }
 
     return stats;

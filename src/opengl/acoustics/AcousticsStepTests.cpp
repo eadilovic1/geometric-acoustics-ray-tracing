@@ -1104,7 +1104,30 @@ void TestSimdRngAndAvx2RayBatch() {
         }
     }
 
-    // 2. Physical Monte Carlo parity across Serial, Sse2, and Avx2 backends (100k rays).
+    if (acoustics::CpuSupportsAvx2AndFma()) {
+        acoustics::Settings cfg;
+        cfg.backend = acoustics::ExecutionBackend::Avx2;
+        cfg.enableSmallScenePacketGeometry = false;
+        cfg.enableDirectSound = true;
+        cfg.raysPerSource = 1003;
+        acoustics::Echogram original(cfg.maxDuration);
+        const auto reference = simulator.Run({omni}, listener, original, cfg);
+        for (bool fastSlabs : {false, true}) {
+            for (uint32_t minLanes : {1u, 3u}) {
+                cfg.enablePacketBvh = true;
+                cfg.packetBvhMinLanes = minLanes;
+                cfg.packetBvhFastSlabs = fastSlabs;
+                acoustics::Echogram candidate(cfg.maxDuration);
+                const auto actual = simulator.Run({omni}, listener, candidate, cfg);
+                Expect(statsEqual(reference, actual) && echogramsNear(original, candidate, 1e-6f),
+                       "Masked BVH matches BVH4 in 1003-ray shoebox: lanes=" + std::to_string(minLanes)
+                           + " fast-slabs=" + std::to_string(fastSlabs));
+            }
+        }
+    }
+
+    // 2. Compare physics with common random draws and the accurate omni emission.
+    // The regular Serial stream is exercised independently by the validation suite.
     {
         acoustics::Settings base;
         base.raysPerSource = 100'000u;
@@ -1116,6 +1139,8 @@ void TestSimdRngAndAvx2RayBatch() {
         acoustics::Echogram eSerial(base.maxDuration), eSse2(base.maxDuration), eAvx2(base.maxDuration);
         auto cfgSerial = base;
         cfgSerial.backend = acoustics::ExecutionBackend::Serial;
+        cfgSerial.matchSimdRandomDraws = true;
+        cfgSerial.matchSimdOmniEmission = true;
         const auto stSerial = simulator.Run({omni}, listener, eSerial, cfgSerial);
 
         auto cfgSse2 = base;
@@ -1127,7 +1152,7 @@ void TestSimdRngAndAvx2RayBatch() {
         const double sseRelDiff = std::abs(enSse2 - enSerial) / enSerial;
         std::cout << "  100k energy: Serial=" << enSerial << " SSE2=" << enSse2;
         Expect(stSse2.emitted == stSerial.emitted && sseRelDiff < 0.05,
-               "SSE2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+               "SSE2 backend matches controlled Serial energy at 100k rays");
 
         if (acoustics::CpuSupportsAvx2AndFma()) {
             auto cfgAvx2 = base;
@@ -1137,7 +1162,7 @@ void TestSimdRngAndAvx2RayBatch() {
             const double avxRelDiff = std::abs(enAvx2 - enSerial) / enSerial;
             std::cout << " AVX2=" << enAvx2 << "\n";
             Expect(stAvx2.emitted == stSerial.emitted && avxRelDiff < 0.05,
-                   "AVX2 backend matches Serial energy within Monte Carlo spread at 100k rays");
+                   "AVX2 backend matches controlled Serial energy at 100k rays");
         } else {
             std::cout << "\n";
         }

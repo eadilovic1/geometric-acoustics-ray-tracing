@@ -107,6 +107,19 @@ inline Float8 IntersectAABB8(const AABB& box, Vector8 origin, Vector8 direction,
                           origin, direction, inverse, tMin, tMax);
 }
 
+// The tracer has already clamped parallel reciprocals to finite values.
+inline Float8 IntersectFiniteAABB8(const AABB& box, Vector8 origin, Vector8 inverse,
+                                  Float8 tMin, Float8 tMax) noexcept {
+    const Vector8 lo = Vector8::Broadcast(box.min) - origin;
+    const Vector8 hi = Vector8::Broadcast(box.max) - origin;
+    const Float8 x0 = lo.x * inverse.x, x1 = hi.x * inverse.x;
+    const Float8 y0 = lo.y * inverse.y, y1 = hi.y * inverse.y;
+    const Float8 z0 = lo.z * inverse.z, z1 = hi.z * inverse.z;
+    const Float8 near = Max(tMin, Max(Min(x0, x1), Max(Min(y0, y1), Min(z0, z1))));
+    const Float8 far = Min(tMax, Min(Max(x0, x1), Min(Max(y0, y1), Max(z0, z1))));
+    return near <= far;
+}
+
 inline Float8 LaneMask8(uint32_t bits) noexcept {
     const __m256i lanes = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
     return Float8(_mm256_castsi256_ps(_mm256_cmpeq_epi32(

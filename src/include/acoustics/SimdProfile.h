@@ -29,11 +29,12 @@ struct Counters {
             "SIMD_PROFILE %s total_ns=%lld attenuation_calls=%llu attenuation_ns=%llu "
             "receiver_calls=%llu receiver_ns=%llu geometry_calls=%llu geometry_ns=%llu "
             "node_visits=%llu triangle_packets4=%llu triangle_tests8=%llu "
-            "packets=%llu full_packets=%llu active_lanes=%llu refills=%llu\n",
+            "packets=%llu full_packets=%llu active_lanes=%llu refills=%llu "
+            "packet_node_lanes=%llu deferred_lanes=%llu\n",
             label, static_cast<long long>(elapsed), U(attenuation.calls), U(attenuation.nanoseconds),
             U(receiver.calls), U(receiver.nanoseconds), U(geometry.calls), U(geometry.nanoseconds),
             U(nodes), U(trianglePackets), U(triangleTests8), U(packets), U(fullPackets),
-            U(activeLanes), U(refills));
+            U(activeLanes), U(refills), U(packetNodeLanes), U(deferredLanes));
     }
 
     static unsigned long long U(uint64_t value) { return static_cast<unsigned long long>(value); }
@@ -42,6 +43,7 @@ struct Counters {
     Counters* previous;
     const Clock::time_point start = Clock::now();
     Phase attenuation, receiver, geometry;
+    uint64_t packetNodeLanes = 0, deferredLanes = 0;
     uint64_t nodes = 0, trianglePackets = 0, triangleTests8 = 0;
     uint64_t packets = 0, fullPackets = 0, activeLanes = 0, refills = 0;
 };
