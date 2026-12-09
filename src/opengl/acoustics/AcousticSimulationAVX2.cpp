@@ -395,7 +395,49 @@ static_assert(offsetof(RayBatch8, bounceCount) % 32 == 0, "RayBatch8::bounceCoun
 
 // Closest-hit output for small scenes. Equal-distance candidates
 // defer to BVH4 so it retains its traversal-dependent tie rule.
-template <bool TraverseBvh, bool FastSlabs = false>
+ACOUSTICS_FORCE_INLINE uint32_t TraceDirect8(const RayBatch8& batch, const std::vector<AcousticTriangle>& triangles,
+                      const std::vector<packet_geometry::TriangleEdges>& edges, Float8 tMin,
+                      float* segments, float* nx, float* ny, float* nz, uint32_t* materials,
+                      uint32_t& retry) {
+    using packet_geometry::Vector8;
+    const Vector8 origin{Float8::Load(batch.ox), Float8::Load(batch.oy), Float8::Load(batch.oz)};
+    const Vector8 direction{Float8::Load(batch.dx), Float8::Load(batch.dy), Float8::Load(batch.dz)};
+    const Float8 active = packet_geometry::LaneMask8(batch.activeMask);
+    Float8 closest = Float8::Load(segments);
+    Float8 found = Float8::Zero();
+    Float8 ties = Float8::Zero();
+    __m256i indices = _mm256_setzero_si256();
+    for (size_t i = 0; i < edges.size(); ++i) {
+        ACOUSTICS_PROFILE_ADD(triangleTests8, std::popcount(batch.activeMask));
+        Float8 distance = closest;
+        const Float8 hit = packet_geometry::IntersectTriangle8(edges[i], origin, direction, tMin, closest, active, distance);
+        const Float8 tied = hit & found & (distance == closest);
+        ties = Blend(hit, tied, ties);
+        closest = Blend(hit, distance, closest);
+        indices = _mm256_blendv_epi8(indices, _mm256_set1_epi32(static_cast<int>(i)), _mm256_castps_si256(hit.v));
+        found = found | hit;
+    }
+    Blend(active, closest, Float8::Zero()).Store(segments);
+    alignas(32) uint32_t winners[8];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(winners), indices);
+    retry = static_cast<uint32_t>(MoveMask(ties));
+    const uint32_t hits = static_cast<uint32_t>(MoveMask(found)) & ~retry;
+    for (uint32_t m = hits; m != 0; m &= m - 1) {
+        const int lane = std::countr_zero(m);
+        const AcousticTriangle& triangle = triangles[winners[lane]];
+        const glm::vec3 dir(batch.dx[lane], batch.dy[lane], batch.dz[lane]);
+        const glm::vec3 normal = glm::dot(dir, triangle.normal) < 0.0f ? triangle.normal : -triangle.normal;
+        nx[lane] = normal.x;
+        ny[lane] = normal.y;
+        nz[lane] = normal.z;
+        materials[lane] = triangle.materialId;
+    }
+    return hits;
+}
+
+// Experiments use a separate worker specialization to keep the normal trace's
+// direct geometry loop and register allocation independent of packet traversal.
+template <bool FastSlabs>
 uint32_t TracePacketGeometry8(const RayBatch8& batch, const std::vector<AcousticTriangle>& triangles,
                       const std::vector<packet_geometry::TriangleEdges>& edges,
                       const std::vector<BVHNode>* nodes, unsigned minLanes, Float8 tMin,
@@ -421,50 +463,44 @@ uint32_t TracePacketGeometry8(const RayBatch8& batch, const std::vector<Acoustic
         found = found | hit;
     };
 
-    if constexpr (TraverseBvh) {
-        struct Entry { uint32_t index; uint32_t lanes; };
-        Entry stack[128];
-        size_t size = 1;
-        stack[0] = {0, batch.activeMask};
-        const Vector8 inverse{Float8::Load(batch.ix), Float8::Load(batch.iy), Float8::Load(batch.iz)};
-        while (size != 0) {
-            const Entry entry = stack[--size];
-            const uint32_t pending = entry.lanes & ~deferred;
-            if (pending == 0)
-                continue;
-            const BVHNode& node = (*nodes)[entry.index];
-            ACOUSTICS_PROFILE_ADD(nodes, 1);
-            ACOUSTICS_PROFILE_ADD(packetNodeLanes, std::popcount(pending));
-            const Float8 boundsHits = FastSlabs
-                ? packet_geometry::IntersectFiniteAABB8(node.bounds, origin, inverse, tMin, closest)
-                : packet_geometry::IntersectAABB8(node.bounds, origin, direction, inverse, tMin, closest);
-            const uint32_t lanes = pending & static_cast<uint32_t>(MoveMask(boundsHits));
-            if (lanes == 0)
-                continue;
-            if (std::popcount(lanes) < static_cast<int>(minLanes)) {
-                deferred |= lanes;
-                continue;
-            }
-
-            if (node.IsLeaf()) {
-                const Float8 mask = packet_geometry::LaneMask8(lanes);
-                const size_t end = static_cast<size_t>(node.primitivesOffset) + node.primitiveCount;
-                for (size_t i = node.primitivesOffset; i < end; ++i)
-                    intersect(i, mask);
-            } else {
-                if (size + 2 > 128) {
-                    deferred = batch.activeMask;
-                    break;
-                }
-                stack[size++] = {node.secondChildOffset, lanes};
-                stack[size++] = {entry.index + 1, lanes};
-            }
+    struct Entry { uint32_t index; uint32_t lanes; };
+    Entry stack[128];
+    size_t size = 1;
+    stack[0] = {0, batch.activeMask};
+    const Vector8 inverse{Float8::Load(batch.ix), Float8::Load(batch.iy), Float8::Load(batch.iz)};
+    while (size != 0) {
+        const Entry entry = stack[--size];
+        const uint32_t pending = entry.lanes & ~deferred;
+        if (pending == 0)
+            continue;
+        const BVHNode& node = (*nodes)[entry.index];
+        ACOUSTICS_PROFILE_ADD(nodes, 1);
+        ACOUSTICS_PROFILE_ADD(packetNodeLanes, std::popcount(pending));
+        const Float8 boundsHits = FastSlabs
+            ? packet_geometry::IntersectFiniteAABB8(node.bounds, origin, inverse, tMin, closest)
+            : packet_geometry::IntersectAABB8(node.bounds, origin, direction, inverse, tMin, closest);
+        const uint32_t lanes = pending & static_cast<uint32_t>(MoveMask(boundsHits));
+        if (lanes == 0)
+            continue;
+        if (std::popcount(lanes) < static_cast<int>(minLanes)) {
+            deferred |= lanes;
+            continue;
         }
-    } else {
-        for (size_t i = 0; i < edges.size(); ++i)
-            intersect(i, active);
-    }
 
+        if (node.IsLeaf()) {
+            const Float8 mask = packet_geometry::LaneMask8(lanes);
+            const size_t end = static_cast<size_t>(node.primitivesOffset) + node.primitiveCount;
+            for (size_t i = node.primitivesOffset; i < end; ++i)
+                intersect(i, mask);
+        } else {
+            if (size + 2 > 128) {
+                deferred = batch.activeMask;
+                break;
+            }
+            stack[size++] = {node.secondChildOffset, lanes};
+            stack[size++] = {entry.index + 1, lanes};
+        }
+    }
     Blend(active, closest, Float8::Zero()).Store(segments);
     alignas(32) uint32_t winners[8];
     _mm256_store_si256(reinterpret_cast<__m256i*>(winners), indices);
@@ -936,7 +972,8 @@ ACOUSTICS_FORCE_INLINE void EmitRays8(
 
 #endif // ACOUSTICS_HAS_AVX2
 
-void TraceRayRangeAvx2(
+template <bool Experimental>
+static void TraceRayRangeAvx2Impl(
     uint32_t sourceIndex,
     uint32_t beginRay,
     uint32_t endRay,
@@ -1006,8 +1043,8 @@ void TraceRayRangeAvx2(
     std::vector<packet_geometry::TriangleEdges> directEdges;
     const bool direct = settings.enableSmallScenePacketGeometry &&
         triangles.size() <= settings.directPacketTriangleLimit;
-    const auto* packetNodes = settings.enablePacketBvh && !direct && !bvh.GetNodes().empty()
-        ? &bvh.GetNodes() : nullptr;
+    const auto* packetNodes = Experimental && settings.enablePacketBvh && !direct &&
+        !bvh.GetNodes().empty() ? &bvh.GetNodes() : nullptr;
     if (direct || packetNodes) {
         directEdges.reserve(triangles.size());
         for (const AcousticTriangle& triangle : triangles)
@@ -1161,15 +1198,20 @@ void TraceRayRangeAvx2(
             uint32_t m = batch.activeMask;
             if (!directEdges.empty()) {
                 Float8::Load(maxTArr).Store(segmentArr);
-                if (!packetNodes) {
-                    hitMask = TracePacketGeometry8<false>(batch, triangles, directEdges, nullptr, 1,
-                                                 offset8, segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
-                } else if (settings.packetBvhFastSlabs) {
-                    hitMask = TracePacketGeometry8<true, true>(batch, triangles, directEdges, packetNodes,
-                        settings.packetBvhMinLanes, offset8, segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
+                if constexpr (Experimental) {
+                    if (packetNodes && settings.packetBvhFastSlabs) {
+                        hitMask = TracePacketGeometry8<true>(batch, triangles, directEdges, packetNodes,
+                            settings.packetBvhMinLanes, offset8, segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
+                    } else if (packetNodes) {
+                        hitMask = TracePacketGeometry8<false>(batch, triangles, directEdges, packetNodes,
+                            settings.packetBvhMinLanes, offset8, segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
+                    } else {
+                        hitMask = TraceDirect8(batch, triangles, directEdges, offset8,
+                                               segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
+                    }
                 } else {
-                    hitMask = TracePacketGeometry8<true>(batch, triangles, directEdges, packetNodes,
-                        settings.packetBvhMinLanes, offset8, segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
+                    hitMask = TraceDirect8(batch, triangles, directEdges, offset8,
+                                           segmentArr, nxArr, nyArr, nzArr, matIdArr, m);
                 }
             }
             while (m != 0u) {
@@ -1181,7 +1223,7 @@ void TraceRayRangeAvx2(
                 const glm::vec3 invDir(batch.ix[lane], batch.iy[lane], batch.iz[lane]);
 
                 AcousticHit hit;
-                const bool found = settings.enableLeanBvh4
+                const bool found = Experimental && settings.enableLeanBvh4
                     ? bvh_detail::IntersectBVH4Core<false, false>(bvh4Nodes, triPackets, multiLeaves,
                         origin, dir, invDir, settings.rayOffset, maxTArr[lane], hit)
                     : bvh_detail::IntersectBVH4Core<false>(bvh4Nodes, triPackets, multiLeaves,
@@ -1355,6 +1397,21 @@ void TraceRayRangeAvx2(
         outEchogram, outStats, outDebugSegments
     );
 #endif
+}
+
+void TraceRayRangeAvx2(
+    uint32_t sourceIndex, uint32_t beginRay, uint32_t endRay, const Source& source,
+    const Receiver& receiver, const BVH& bvh, const AcousticMaterialLibrary& materials,
+    const Settings& settings, Echogram& outEchogram, TraceStats& outStats,
+    std::vector<RayDebugSegment>* outDebugSegments
+) {
+    if (settings.enablePacketBvh || settings.enableLeanBvh4) {
+        TraceRayRangeAvx2Impl<true>(sourceIndex, beginRay, endRay, source, receiver, bvh, materials,
+                                   settings, outEchogram, outStats, outDebugSegments);
+    } else {
+        TraceRayRangeAvx2Impl<false>(sourceIndex, beginRay, endRay, source, receiver, bvh, materials,
+                                    settings, outEchogram, outStats, outDebugSegments);
+    }
 }
 
 } // namespace acoustics
