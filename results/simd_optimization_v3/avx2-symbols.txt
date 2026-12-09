@@ -1,9 +1,0 @@
-v2 standard
-
-00000000000074c0 T acoustics::TraceRayRangeAvx2(unsigned int, unsigned int, unsigned int, acoustics::Source const&, acoustics::Receiver const&, BVH const&, AcousticMaterialLibrary const&, acoustics::Settings const&, acoustics::Echogram&, acoustics::TraceStats&, std::vector<acoustics::RayDebugSegment, std::allocator<acoustics::RayDebugSegment> >*)
-v3 initial integration
-00000000000086c0 T acoustics::TraceRayRangeAvx2(unsigned int, unsigned int, unsigned int, acoustics::Source const&, acoustics::Receiver const&, BVH const&, AcousticMaterialLibrary const&, acoustics::Settings const&, acoustics::Echogram&, acoustics::TraceStats&, std::vector<acoustics::RayDebugSegment, std::allocator<acoustics::RayDebugSegment> >*)
-v3 separated, direct kernel inlined
-00000000000000a0 T acoustics::TraceRayRangeAvx2(unsigned int, unsigned int, unsigned int, acoustics::Source const&, acoustics::Receiver const&, BVH const&, AcousticMaterialLibrary const&, acoustics::Settings const&, acoustics::Echogram&, acoustics::TraceStats&, std::vector<acoustics::RayDebugSegment, std::allocator<acoustics::RayDebugSegment> >*)
-0000000000006770 t void acoustics::TraceRayRangeAvx2Impl<false>(unsigned int, unsigned int, unsigned int, acoustics::Source const&, acoustics::Receiver const&, BVH const&, AcousticMaterialLibrary const&, acoustics::Settings const&, acoustics::Echogram&, acoustics::TraceStats&, std::vector<acoustics::RayDebugSegment, std::allocator<acoustics::RayDebugSegment> >*)
-0000000000007770 t void acoustics::TraceRayRangeAvx2Impl<true>(unsigned int, unsigned int, unsigned int, acoustics::Source const&, acoustics::Receiver const&, BVH const&, AcousticMaterialLibrary const&, acoustics::Settings const&, acoustics::Echogram&, acoustics::TraceStats&, std::vector<acoustics::RayDebugSegment, std::allocator<acoustics::RayDebugSegment> >*)
