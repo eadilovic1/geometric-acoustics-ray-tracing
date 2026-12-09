@@ -1,0 +1,56 @@
+\begin{longtable}{@{}lrrrrr@{}}
+\caption{OpenMP matrica za 50.000 zraka, samo trasiranje}\\
+\toprule
+Raspored, niti, backend & ms & $S_1$ & $E$ (\%) & $S_{native}$ & $S_S$ \\
+\midrule
+\endfirsthead
+\toprule
+Raspored, niti, backend & ms & $S_1$ & $E$ (\%) & $S_{native}$ & $S_S$ \\
+\midrule
+\endhead
+static, 1, Scalar & 699{,}55 & 1{,}00 & 100{,}00 & 1{,}28 & 1{,}28 \\
+static, 1, AVX2 v3 & 142{,}09 & 1{,}00 & 100{,}00 & 0{,}96 & 6{,}31 \\
+static, 2, Scalar & 351{,}99 & 1{,}99 & 99{,}37 & 2{,}55 & 2{,}55 \\
+static, 2, AVX2 v3 & 119{,}17 & 1{,}19 & 59{,}62 & 1{,}14 & 7{,}53 \\
+static, 4, Scalar & 344{,}51 & 2{,}03 & 50{,}76 & 2{,}60 & 2{,}60 \\
+static, 4, AVX2 v3 & 72{,}16 & 1{,}97 & 49{,}23 & 1{,}88 & 12{,}43 \\
+static, 8, Scalar & 249{,}24 & 2{,}81 & 35{,}08 & 3{,}60 & 3{,}60 \\
+static, 8, AVX2 v3 & 89{,}31 & 1{,}59 & 19{,}89 & 1{,}52 & 10{,}04 \\
+dynamic, 1, Scalar & 785{,}28 & 1{,}00 & 100{,}00 & 1{,}14 & 1{,}14 \\
+dynamic, 1, AVX2 v3 & 144{,}27 & 1{,}00 & 100{,}00 & 0{,}94 & 6{,}22 \\
+dynamic, 2, Scalar & 384{,}38 & 2{,}04 & 102{,}15 & 2{,}33 & 2{,}33 \\
+dynamic, 2, AVX2 v3 & 94{,}95 & 1{,}52 & 75{,}97 & 1{,}43 & 9{,}45 \\
+dynamic, 4, Scalar & 256{,}53 & 3{,}06 & 76{,}53 & 3{,}50 & 3{,}50 \\
+dynamic, 4, AVX2 v3 & 79{,}60 & 1{,}81 & 45{,}31 & 1{,}71 & 11{,}27 \\
+dynamic, 8, Scalar & 242{,}50 & 3{,}24 & 40{,}48 & 3{,}70 & 3{,}70 \\
+dynamic, 8, AVX2 v3 & 89{,}50 & 1{,}61 & 20{,}15 & 1{,}52 & 10{,}02 \\
+guided, 1, Scalar & 994{,}23 & 1{,}00 & 100{,}00 & 0{,}90 & 0{,}90 \\
+guided, 1, AVX2 v3 & 140{,}63 & 1{,}00 & 100{,}00 & 0{,}97 & 6{,}38 \\
+guided, 2, Scalar & 471{,}36 & 2{,}11 & 105{,}46 & 1{,}90 & 1{,}90 \\
+guided, 2, AVX2 v3 & 95{,}14 & 1{,}48 & 73{,}91 & 1{,}43 & 9{,}43 \\
+guided, 4, Scalar & 292{,}79 & 3{,}40 & 84{,}89 & 3{,}06 & 3{,}06 \\
+guided, 4, AVX2 v3 & 83{,}40 & 1{,}69 & 42{,}16 & 1{,}63 & 10{,}75 \\
+guided, 8, Scalar & 284{,}76 & 3{,}49 & 43{,}64 & 3{,}15 & 3{,}15 \\
+guided, 8, AVX2 v3 & 88{,}60 & 1{,}59 & 19{,}84 & 1{,}53 & 10{,}12 \\
+\bottomrule
+\end{longtable}
+\begin{longtable}{@{}lrrr@{}}
+\caption{250.000 zraka, odvojeno trasiranje i zbir raÄŤunskih faza}\\
+\toprule
+Varijanta i faza & ms & $S_S$ & $S_{native}$ \\
+\midrule
+\endfirsthead
+\toprule
+Varijanta i faza & ms & $S_S$ & $S_{native}$ \\
+\midrule
+\endhead
+Serial, trace & 4634{,}88 & 1{,}00 & 1{,}00 \\
+AVX2, trace & 694{,}84 & 6{,}67 & 1{,}00 \\
+Scalar guided 8, trace & 1271{,}67 & 3{,}64 & 3{,}64 \\
+AVX2 guided 8, trace & 334{,}23 & 13{,}87 & 2{,}08 \\
+Serial, total & 6490{,}04 & 1{,}00 & 1{,}00 \\
+AVX2, total & 2754{,}29 & 2{,}36 & 1{,}00 \\
+Scalar guided 8, total & 3489{,}87 & 1{,}86 & 1{,}86 \\
+AVX2 guided 8, total & 2509{,}22 & 2{,}59 & 1{,}10 \\
+\bottomrule
+\end{longtable}

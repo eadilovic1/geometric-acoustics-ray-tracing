@@ -1,0 +1,15 @@
+[
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\v3-control\\AcousticsSerialBench.exe",
+  "--rays",
+  "50000",
+  "--variant",
+  "sse2",
+  "--warmup",
+  "1",
+  "--repeats",
+  "5",
+  "--csv",
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\simd_optimization_v3\\simd\\medium-sse2.csv",
+  "--subdivide",
+  "3"
+]

@@ -1,0 +1,38 @@
+\begin{longtable}{@{}lrrrrrr@{}}
+\caption{Energija po seedu i veliÄŤini. Crtica oznaÄŤava kombinaciju van protokola.}\\
+\toprule
+Zrake i seed & Serial & RNG & Emisija & Oboje & SSE2 & AVX2 \\
+\midrule
+\endfirsthead
+\toprule
+Zrake i seed & Serial & RNG & Emisija & Oboje & SSE2 & AVX2 \\
+\midrule
+\endhead
+100000, 11 & 0{,}0087912 & 0{,}0083618 & -- & -- & 0{,}0091959 & 0{,}0091953 \\
+100000, 29 & 0{,}0089038 & 0{,}0065375 & -- & -- & 0{,}0069331 & 0{,}0069331 \\
+100000, 42 & 0{,}0085521 & 0{,}0071338 & 0{,}0088632 & 0{,}0078826 & 0{,}0078826 & 0{,}0078794 \\
+100000, 73 & 0{,}0086654 & 0{,}0074850 & -- & -- & 0{,}0076762 & 0{,}0076703 \\
+100000, 127 & 0{,}0082650 & 0{,}0087334 & -- & -- & 0{,}0085561 & 0{,}0085562 \\
+100000, 251 & 0{,}0076311 & 0{,}0081850 & -- & -- & 0{,}0087204 & 0{,}0087153 \\
+500000, 11 & 0{,}0093497 & 0{,}0092259 & -- & -- & 0{,}0098114 & 0{,}0098107 \\
+500000, 42 & 0{,}0086582 & 0{,}0089836 & 0{,}0097914 & 0{,}0096658 & 0{,}0096658 & 0{,}0096653 \\
+500000, 127 & 0{,}0090464 & 0{,}0091973 & -- & -- & 0{,}0093572 & 0{,}0093582 \\
+1000000, 42 & 0{,}0089886 & 0{,}0093436 & 0{,}0091924 & 0{,}0089664 & 0{,}0089664 & 0{,}0089659 \\
+\bottomrule
+\end{longtable}
+\begin{longtable}{@{}lrrr@{}}
+\caption{Dijagnostika bez refleksija, 1.000.000 zraka}\\
+\toprule
+Varijanta & Segmenti & Pogoci uha & Energija \\
+\midrule
+\endfirsthead
+\toprule
+Varijanta & Segmenti & Pogoci uha & Energija \\
+\midrule
+\endhead
+avx2 & 1000000 & 79 & 0{,}0024060 \\
+emission & 1000000 & 79 & 0{,}0024060 \\
+serial & 1000000 & 79 & 0{,}0024062 \\
+sse2 & 1000000 & 79 & 0{,}0024060 \\
+\bottomrule
+\end{longtable}

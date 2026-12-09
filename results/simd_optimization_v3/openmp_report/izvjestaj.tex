@@ -1,0 +1,72 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=2.35cm]{geometry}
+\usepackage{amsmath,booktabs,longtable,graphicx}
+\usepackage[hidelinks]{hyperref}
+\title{OpenMP paralelizacija i hibridna SIMD + OpenMP evaluacija}
+\author{Paralelni računarski sistemi \\ Elektrotehnički fakultet Univerziteta u Sarajevu}
+\date{Decembar 2026.}
+\begin{document}
+\maketitle
+
+\section{Metodologija}
+
+Konačni v3 AVX2 iz izvještaja o vektorizaciji koristi se kao jednonitna
+osnova hibridnog mjerenja. Mjerenja su izvedena na Intel Core i5-1035G1
+sa četiri fizička jezgra i osam logičkih niti, Windows build 26300,
+GCC 16.2.0, GNU OpenMP i \texttt{-O3 -DNDEBUG}.
+Rezultati ranijeg izvještaja o AMD Ryzen 7 5700U,
+uključujući navedenih $10{,}12\times$ za AVX2 i OpenMP na 500.000 zraka,
+pripadaju drugom računaru. U ovom izvještaju omjeri koriste isključivo
+lokalna vremena.
+
+Matrica od 50.000 zraka koristi scalar i konačni AVX2 s jednom, dvije,
+četiri i osam niti za rasporede static, dynamic i guided, uz po jedno
+zagrijavanje i pet mjerenja. Dodatnih 250.000 zraka mjeri isti room,
+seed 42, isti materijal, parametre prijemnika i iste fizičke granice.
+Na toj veličini porede se izvorni jednonitni backendovi i guided s osam
+niti, uz zasebne faze geometrije, BVH-a, trasiranja, RIR-a i konvolucije.
+Konačni rezultati nemaju aktivnu mjernu instrumentalizaciju.
+Zbir faza je medijana zbirova vremena faza s istim indeksom ponavljanja.
+
+\section{Raspodjela i kontrola paralelne efikasnosti}
+
+Postojeći raspoređivač dijeli indekse zraka na blokove. Radnici čitaju
+istu BVH strukturu i materijale, a zapisuju u lokalne echograme i lokalne
+brojače. Nakon završetka radnika, postojeća redukcija sabira rezultate.
+Proračun determinističkog direktnog zvuka ide jednom po izvoru.
+Slučajne vrijednosti radnika zavise od indeksa zrake. Kod dynamic i
+guided rasporeda raspored sabiranja može promijeniti posljednje bitove
+energije, što se provjerava pri svakom mjerenju. Scalar OpenMP i obični
+Serial koriste različite RNG strategije. Njihov broj segmenata zbog toga
+može neznatno odstupati i naveden je u CSV podacima.
+
+Neka je $T_{b,p}$ vrijeme OpenMP backenda $b$ s $p$ niti, $T_{b,n}$ vrijeme
+istog backenda bez OpenMP-a, a $T_{S,n}$ izvorni Serial.
+Doprinos raspodjele u odnosu na jednu OpenMP nit je $S_1=T_{b,1}/T_{b,p}$.
+Efikasnost po niti je $E=S_1/p$. Ubrzanje u odnosu na izvorni backend
+iznosi $S_{native}=T_{b,n}/T_{b,p}$. Za AVX2, kombinovano ubrzanje je
+$S_S=T_{S,n}/T_{b,p}$. Samostalni doprinos SIMD-a iznosi
+$T_{S,n}/T_{AVX2,n}$. Umnožak doprinosa SIMD-a i odgovarajućeg
+$S_{native}$ daje kombinovani omjer na istom ulazu.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{scaling.png}
+\caption{Lokalna OpenMP matrica, medijana trasiranja za 50.000 zraka.}
+\end{figure}
+
+\section{Validacija i zaključak}
+\input{findings.tex}
+
+\appendix
+\section{Tabele paralelne i hibridne evaluacije}
+\input{tables.tex}
+
+\section{Priloženi podaci}
+Pojedinačna mjerenja, konkretne naredbe i broj korištenih niti su u mapi
+\texttt{openmp}. \texttt{openmp-comparisons.csv} sadrži ubrzanje,
+efikasnost i odvojene referentne omjere. U nadređenoj mapi su
+\texttt{summary.csv}, skripta za reprodukciju i logovi provjere
+fizičkih svojstava i raspodjele rada.
+\end{document}

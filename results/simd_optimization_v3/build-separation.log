@@ -1,0 +1,32 @@
+[  1%] Built target glad
+[  1%] Built target glm
+[ 10%] Built target zlibstatic
+[ 13%] Built target spdlog
+[ 22%] Built target glfw
+[ 26%] Built target imgui
+[ 75%] Built target assimp
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulationAVX2.cpp.obj
+[ 76%] Linking CXX static library libRendererLib.a
+[100%] Built target RendererLib
+[100%] Linking CXX executable AcousticsSerialBench.exe
+[100%] Built target AcousticsSerialBench
+[  1%] Built target glad
+[  1%] Built target glm
+[  8%] Built target zlibstatic
+[ 12%] Built target spdlog
+[ 22%] Built target glfw
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[ 98%] Linking CXX executable AcousticsStepTests.exe
+[100%] Built target AcousticsStepTests
+[  1%] Built target glad
+[  1%] Built target glm
+[  8%] Built target zlibstatic
+[ 21%] Built target glfw
+[ 22%] Built target spdlog
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[ 98%] Linking CXX executable AcousticsValidationTests.exe
+[100%] Built target AcousticsValidationTests

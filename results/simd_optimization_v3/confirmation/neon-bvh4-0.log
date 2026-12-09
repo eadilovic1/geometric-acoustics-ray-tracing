@@ -1,0 +1,21 @@
+AcousticsSerialBench
+Neon City "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\assets\\models\\gltf\\dragon_gate_inn_with_neon\\scene.gltf", Uniform02
+Source omni (0.000, 1.000, 2.500), power 3
+Listener (0.000, 1.000, 2.000), head shadow on
+Seed 42, max bounces 50, duration 0.300 s, air 20 C / 50 %
+Repeats 5, warmup 1, no audio
+
+[avx2] Rays 50000  seed 42  speed 343.856 m/s
+  triangles 49304
+  geometry  mean 28.346540 ms  median 27.288000 ms  min 25.289400 ms  stddev 3.671870 ms
+  bvh_build  mean 60.683680 ms  median 44.852300 ms  min 37.671100 ms  stddev 38.188719 ms
+TRACE_BEGIN rays=50000 repeats=5
+TRACE_END
+  trace  mean 153.457560 ms  median 154.011400 ms  min 146.658900 ms  stddev 4.937031 ms  325823.0 rays/s  1688186.6 segments/s
+  threads 1  emitted 50000  segments 259065  surfaceHits 209142  earHits 160  headOcclusions 8  escaped 49923  russianRoulette 0  checksum 0.07964535896854841
+
+=== SIMD Speedup & Amdahl Breakdown ===
+Rays=50000
+  avx2  trace=153.46 ms  S_simd=0.00x  rays/s=325823.0  segments/s=1688186.6  | shares: bvh=25.03% trace=63.28% rir=0.00% convolve=0.00%
+
+Consume sink 160.07964535896854841

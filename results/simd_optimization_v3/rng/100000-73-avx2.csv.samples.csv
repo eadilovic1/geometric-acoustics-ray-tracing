@@ -1,0 +1,4 @@
+variant,threads,rays,seed,phase,repeat,ms
+avx2,1,100000,73,geometry,1,0.001000
+avx2,1,100000,73,bvh_build,1,0.006300
+avx2,1,100000,73,trace,1,370.477100

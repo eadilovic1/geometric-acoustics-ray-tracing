@@ -1,0 +1,23 @@
+SIMD_PROFILE avx2 total_ns=250166800 attenuation_calls=19421 attenuation_ns=1928300 receiver_calls=19421 receiver_ns=1432500 geometry_calls=19421 geometry_ns=236320100 node_visits=6147189 triangle_packets4=0 triangle_tests8=2106633 packets=19421 full_packets=19412 active_lanes=155325 refills=15950 packet_node_lanes=11337831 deferred_lanes=0
+AcousticsSerialBench
+Neon City "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\assets\\models\\gltf\\dragon_gate_inn_with_neon\\scene.gltf", Uniform02
+Source omni (0.000, 1.000, 2.500), power 3
+Listener (0.000, 1.000, 2.000), head shadow on
+Seed 42, max bounces 50, duration 0.300 s, air 20 C / 50 %
+Repeats 1, warmup 1, profile, no audio
+
+[avx2] Rays 30000  seed 42  speed 343.856 m/s
+  triangles 49304
+  geometry  mean 25.636500 ms  median 25.636500 ms  min 25.636500 ms  stddev 0.000000 ms
+  bvh_build  mean 48.533800 ms  median 48.533800 ms  min 48.533800 ms  stddev 0.000000 ms
+TRACE_BEGIN rays=30000 repeats=1
+SIMD_PROFILE avx2 total_ns=212074400 attenuation_calls=19421 attenuation_ns=1561600 receiver_calls=19421 receiver_ns=1048400 geometry_calls=19421 geometry_ns=200293500 node_visits=6147189 triangle_packets4=0 triangle_tests8=2106633 packets=19421 full_packets=19412 active_lanes=155325 refills=15950 packet_node_lanes=11337831 deferred_lanes=0
+TRACE_END
+  trace  mean 213.193300 ms  median 213.193300 ms  min 213.193300 ms  stddev 0.000000 ms  140717.4 rays/s  728564.2 segments/s
+  threads 1  emitted 30000  segments 155325  surfaceHits 125366  earHits 96  headOcclusions 6  escaped 29959  russianRoulette 0  checksum 0.08140294857952313
+
+=== SIMD Speedup & Amdahl Breakdown ===
+Rays=30000
+  avx2  trace=213.19 ms  S_simd=0.00x  rays/s=140717.4  segments/s=728564.2  | shares: bvh=16.89% trace=74.19% rir=0.00% convolve=0.00%
+
+Consume sink 96.08140294857952313

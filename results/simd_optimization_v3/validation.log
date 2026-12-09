@@ -1,0 +1,397 @@
+[2026-12-10 00:04:37.072] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:04:39.202] [info] [BVH] Built 29919 nodes (bvh4: 7094, leaves: 14960, packets: 16836, max depth: 23) for 49304 triangles. Bounds: [-7.77, -0.22, -7.20] to [7.20, 10.10, 7.20]
+[2026-12-10 00:04:39.793] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+
+=== Validation Suite (Serial) ===
+PASS 9.2 Direct peak at ear distance / sound speed
+Direct level change from 2 to 4 m: -6.0117 dB
+PASS 9.2 Doubling distance lowers energy level by about 6 dB
+Frontal ITD: -0.0006 samples
+PASS 9.3 Frontal source arrives in the same sample at both ears
+Right-side ITD: 24.4900 samples (expected 24.4898)
+PASS 9.4 Right ear leads at 90 degrees
+PASS 9.5 Mirroring the source exactly swaps both direct echograms
+PASS 9.5 Mirroring the echograms and seeds exactly swaps the synthesized response
+4 kHz far-ear level relative to near ear: -6.9889 dB
+8 kHz far-ear level relative to near ear: -8.2383 dB
+PASS 9.5 Head shadow attenuates the far ear at 4 and 8 kHz
+Neon City model: 49304 triangles, 29919 BVH nodes
+PASS 9.6 BVH built from the complex model
+BVH vs. exhaustive scan: 35 hits, 65 misses
+PASS 9.6 BVH matches an exhaustive triangle scan
+Complex trace: 50000 rays, 205876 surface hits, 162 ear hits
+PASS 9.6 Complex trace produces finite energy in both ears
+Shoebox RT60 at 1 kHz (T30, 10 x 8 x 3 m, alpha = 0.2, diffuse walls)
+Analytical references: Eyring = 0.6461 s, Sabine = 0.7209 s
+32000 rays, 8 runs: mean RT60 = 0.6977 s, standard deviation = 0.0690 s
+128000 rays, 8 runs: mean RT60 = 0.6780 s, standard deviation = 0.0275 s
+[2026-12-10 00:05:14.911] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+PASS mean RT60 between Eyring and Sabine
+PASS RT60 spread falls with ray count (expected spread ratio 0.5000, limit 0.8000)
+
+Baseline before the playback change, shoebox Uniform02, power 3, 50000 rays, seed 42, head shadow, air 20 C / 50 %
+  speed of sound 343.8559 m/s
+  total energy          2m=9.366102e-03  4m=6.937901e-03  4m-2m=-1.303308e+00 dB
+  direct-window energy  2m=2.178683e-03  4m=6.189803e-04  4m-2m=-5.465173e+00 dB
+  reflected energy      2m=7.187419e-03  4m=6.318921e-03  4m-2m=-5.593006e-01 dB
+Baseline playback policies:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=-0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0086  4m=0.0106  4m-2m=1.7968 dB
+  RIR peak, peak-normalize off  2m=0.0083  4m=0.0059  4m-2m=-3.0515 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-1.2547 dB
+  Wet peak, peak-normalize on   2m=2.5979  4m=4.4407  4m-2m=4.6566 dB
+  Wet RMS,  peak-normalize on   2m=0.2714  4m=0.4565  4m-2m=4.5160 dB
+  Wet peak, peak-normalize off  2m=0.0219  4m=0.0263  4m-2m=1.6051 dB
+  Wet RMS,  peak-normalize off  2m=0.0023  4m=0.0027  4m-2m=1.4645 dB
+  WavIo limiter gain, normalize on:  2m=0.3811  4m=0.2229
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+
+Test A — direct sound, maxBounces=0, 4000000 rays, seed 42
+  direct-window energy, all bands  2m=8.103312e-04  4m=2.029980e-04  4m-2m=-6.011708e+00 dB
+  direct-window energy, 1 kHz     2m=1.157616e-04  4m=2.899972e-05  4m-2m=-6.011708e+00 dB
+  echogram energy, all bands      2m=8.103312e-04  4m=2.029980e-04  4m-2m=-6.011708e+00 dB
+  ear hits 2m=312  4m=78
+PASS A direct-window contains the direct arrival
+PASS A doubling distance lowers direct-window energy by about 6 dB
+
+Test B — Uniform02, maxBounces=50, 100000 rays, seed 42
+  total energy                    2m=3.191290e-03  4m=2.784056e-03  4m-2m=-5.928824e-01 dB
+  direct-window energy            2m=8.112234e-04  4m=1.945914e-04  4m-2m=-6.200168e+00 dB
+  reflected energy                2m=2.380066e-03  4m=2.589465e-03  4m-2m=3.662095e-01 dB
+  reflected/direct 2m=2.9339  4m=13.3072
+PASS B direct and reflected energy are present at 2 m and 4 m
+PASS B reflected energy exceeds the direct window
+PASS B total energy does not fall by a free-field 6 dB
+
+Measured audio (same dry 1 kHz burst, same seeds)
+Direct, 4e6 rays:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0396  4m=0.0309  4m-2m=-2.1588 dB
+  RIR peak, peak-normalize off  2m=0.0026  4m=0.0023  4m-2m=-1.0939 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-3.2528 dB
+  Wet peak, peak-normalize on   2m=2.0851  4m=1.9338  4m-2m=-0.6544 dB
+  Wet RMS,  peak-normalize on   2m=0.8748  4m=0.9790  4m-2m=0.9769 dB
+  Wet peak, peak-normalize off  2m=0.0055  4m=0.0045  4m-2m=-1.7483 dB
+  Wet RMS,  peak-normalize off  2m=0.0023  4m=0.0023  4m-2m=-0.1171 dB
+  WavIo limiter gain, normalize on:  2m=0.4748  4m=0.5119
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+Uniform02 room:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0082  4m=0.0126  4m-2m=3.7431 dB
+  RIR peak, peak-normalize off  2m=0.0052  4m=0.0030  4m-2m=-4.6597 dB
+  RIR RMS,  peak-normalize off  2m=0.0000  4m=0.0000  4m-2m=-0.9166 dB
+  Wet peak, peak-normalize on   2m=2.4812  4m=3.6270  4m-2m=3.2977 dB
+  Wet RMS,  peak-normalize on   2m=0.2573  4m=0.4250  4m-2m=4.3613 dB
+  Wet peak, peak-normalize off  2m=0.0131  4m=0.0112  4m-2m=-1.3621 dB
+  Wet RMS,  peak-normalize off  2m=0.0014  4m=0.0013  4m-2m=-0.2984 dB
+  WavIo limiter gain, normalize on:  2m=0.3990  4m=0.2730
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+  WAV peak dB before write=-6.0206  after PCM16 read=-6.0687
+  write messages: near="Stereo WAV je snimljen." far="Stereo WAV je snimljen."
+  quarter-energy wet RMS dB=-6.0206  normalized quarter-energy peak dB=0.0000  normalized real direct peak dB=0.0000
+PASS D quarter energy keeps a 6 dB convolution drop and the limiter stays idle
+PASS D default peak normalization equates a 6 dB energy difference
+PASS D def[2026-12-10 00:05:32.189] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:05:32.189] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:05:32.576] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:05:32.576] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:05:32.815] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:05:32.816] [info] [BVH] Built 1 nodes (bvh4: 1, leaves: 1, packets: 1, max depth: 1) for 2 triangles. Bounds: [1.00, 0.00, -1.00] to [1.00, 3.00, 1.00]
+[2026-12-10 00:05:32.818] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:05:35.660] [info] [BVH] Built 29919 nodes (bvh4: 7094, leaves: 14960, packets: 16836, max depth: 23) for 49304 triangles. Bounds: [-7.77, -0.22, -7.20] to [7.20, 10.10, 7.20]
+[2026-12-10 00:05:36.246] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+ault peak normalization equates the real 2 m and 4 m direct peaks
+PASS D reverberant 2 m and 4 m convolution stays under the limiter
+PASS D WAV round-trip keeps the quarter-energy peak ratio
+
+Test C — one bounce, alpha 0 vs alpha 0.5, scattering 0
+  direct energy  alpha0=7.853659e-04  alpha0.5=7.853659e-04
+  reflected energy alpha0=7.515776e-04  alpha0.5=3.757888e-04  ratio=5.000000e-01
+PASS C direct sound ignores the wall absorption
+PASS C one bounce scales reflected energy by (1 - alpha)
+Direct L = 3.194436795e-05, R = 6.342976849e-05
+PASS Deterministic direct sound: both ears and ILD
+Direct ITD measured = 25, expected = 24.4898071 samples
+PASS Direct sound: right ear receives sound earlier
+Far ear with shadow = 3.19443679e-05, without shadow = 5.32406084e-05
+PASS Direct sound: head shadow attenuates far ear
+Deterministic energy = 9.53741364e-05, Monte Carlo energy = 0.000105311209, ratio = 0.905640881
+PASS Direct sound: energy comparison available
+Direct sound without wall = 1.166703769e-04
+Direct sound with wall = 0.000000000e+00
+PASS Deterministic direct sound: wall blocks both ears
+
+=== Validation Suite (SSE2) ===
+PASS 9.2 Direct peak at ear distance / sound speed
+Direct level change from 2 to 4 m: -6.0136275 dB
+PASS 9.2 Doubling distance lowers energy level by about 6 dB
+Frontal ITD: -0.000652382716 samples
+PASS 9.3 Frontal source arrives in the same sample at both ears
+Right-side ITD: 24.4900307 samples (expected 24.4897957)
+PASS 9.4 Right ear leads at 90 degrees
+PASS 9.5 Mirroring the source exactly swaps both direct echograms
+PASS 9.5 Mirroring the echograms and seeds exactly swaps the synthesized response
+4 kHz far-ear level relative to near ear: -6.98887163 dB
+8 kHz far-ear level relative to near ear: -8.23825976 dB
+PASS 9.5 Head shadow attenuates the far ear at 4 and 8 kHz
+Neon City model: 49304 triangles, 29919 BVH nodes
+PASS 9.6 BVH built from the complex model
+BVH vs. exhaustive scan: 35 hits, 65 misses
+PASS 9.6 BVH matches an exhaustive triangle scan
+Complex trace: 50000 rays, 206691 surface hits, 158 ear hits
+PASS 9.6 Complex trace produces finite energy in both ears
+Shoebox RT60 at 1 kHz (T30, 10 x 8 x 3 m, alpha = 0.2, diffuse walls)
+Analytical references: Eyring = 0.646126986 s, Sabine = 0.720895469 s
+32000 rays, 8 runs: mean RT60 = 0.685737527 s, standard deviation = 0.0496251335 s
+128000 rays, 8 runs: mean RT60 = 0.697987301 s, standard deviation = 0.025685162 s
+[2026-12-10 00:06:02.538] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+PASS mean RT60 between Eyring and Sabine
+PASS RT60 spread falls with ray count (expected spread ratio 0.5, limit 0.8)
+
+Baseline before the playback change, shoebox Uniform02, power 3, 50000 rays, seed 42, head shadow, air 20 C / 50 %
+  speed of sound 343.855865 m/s
+  total energy          2m=7.420705e-03  4m=7.366630e-03  4m-2m=-3.176278e-02 dB
+  direct-window energy  2m=2.178683e-03  4m=6.189802e-04  4m-2m=-5.465173e+00 dB
+  reflected energy      2m=5.242022e-03  4m=6.747650e-03  4m-2m=1.096537e+00 dB
+Baseline playback policies:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0077  4m=0.0095  4m-2m=1.8413 dB
+  RIR peak, peak-normalize off  2m=0.0083  4m=0.0062  4m-2m=-2.5778 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-0.7365 dB
+  Wet peak, peak-normalize on   2m=1.9840  4m=3.1667  4m-2m=4.0612 dB
+  Wet RMS,  peak-normalize on   2m=0.2258  4m=0.3495  4m-2m=3.7931 dB
+  Wet peak, peak-normalize off  2m=0.0167  4m=0.0198  4m-2m=1.4834 dB
+  Wet RMS,  peak-normalize off  2m=0.0019  4m=0.0022  4m-2m=1.2153 dB
+  WavIo limiter gain, normalize on:  2m=0.4990  4m=0.3126
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+
+Test A — direct sound, maxBounces=0, 4000000 rays, seed 42
+  direct-window energy, all bands  2m=8.104033e-04  4m=2.029264e-04  4m-2m=-6.013628e+00 dB
+  direct-window energy, 1 kHz     2m=1.157719e-04  4m=2.898948e-05  4m-2m=-6.013628e+00 dB
+  echogram energy, all bands      2m=8.104033e-04  4m=2.029264e-04  4m-2m=-6.013628e+00 dB
+  ear hits 2m=312  4m=78
+PASS A direct-window contains the direct arrival
+PASS A doubling distance lowers direct-window energy by about 6 dB
+
+Test B — Uniform02, maxBounces=50, 100000 rays, seed 42
+  total energy                    2m=2.998592e-03  4m=3.265629e-03  4m-2m=3.704957e-01 dB
+  direct-window energy            2m=8.112234e-04  4m=1.945914e-04  4m-2m=-6.200168e+00 dB
+  reflected energy                2m=2.187368e-03  4m=3.071038e-03  4m-2m=1.473633e+00 dB
+  reflected/direct 2m=2.6964  4m=15.7820
+PASS B direct and reflected energy are present at 2 m and 4 m
+PASS B reflected energy exceeds the direct window
+PASS B total energy does not fall by a free-field 6 dB
+
+Measured audio (same dry 1 kHz burst, same seeds)
+Direct, 4e6 rays:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0396  4m=0.0309  4m-2m=-2.1613 dB
+  RIR peak, peak-normalize off  2m=0.0026  4m=0.0023  4m-2m=-1.0931 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-3.2544 dB
+  Wet peak, peak-normalize on   2m=2.0861  4m=1.9329  4m-2m=-0.6626 dB
+  Wet RMS,  peak-normalize on   2m=0.8751  4m=0.9786  4m-2m=0.9709 dB
+  Wet peak, peak-normalize off  2m=0.0055  4m=0.0045  4m-2m=-1.7557 dB
+  Wet RMS,  peak-normalize off  2m=0.0023  4m=0.0023  4m-2m=-0.1222 dB
+  WavIo limiter gain, normalize on:  2m=0.4746  4m=0.5122
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+Uniform02 room:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0077  4m=0.0145  4m-2m=5.4691 dB
+  RIR peak, peak-normalize off  2m=0.0052  4m=0.0027  4m-2m=-5.6643 dB
+  RIR RMS,  peak-normalize off  2m=0.0000  4m=0.0000  4m-2m=-0.1952 dB
+  Wet peak, peak-normalize on   2m=2.6320  4m=5.1761  4m-2m=5.8743 dB
+  Wet RMS,  peak-normalize on   2m=0.2356  4m=0.4954  4m-2m=6.4540 dB
+  Wet peak, peak-normalize off  2m=0.0138  4m=0.0142  4m-2m=0.2100 dB
+  Wet RMS,  peak-normalize off  2m=0.0012  4m=0.0014  4m-2m=0.7897 dB
+  WavIo limiter gain, normalize on:  2m=0.3761  4m=0.1913
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+  WAV peak dB before write=-6.0206  after PCM16 read=-6.0687
+  write messages: near="Stereo WAV je snimljen." far="Stereo WAV je snimljen."
+  quarter-energy wet RMS dB=-6.0206  normalized quarter-energy peak dB=0.0000  normalized real direct peak dB=0.0000
+PASS D quarter energy keeps a 6 dB convolution drop and the limiter stays idle
+PASS D default peak normalization equates a 6 dB energy difference
+PASS D default peak[2026-12-10 00:06:15.439] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:15.439] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:15.653] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:15.653] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:15.823] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:15.823] [info] [BVH] Built 1 nodes (bvh4: 1, leaves: 1, packets: 1, max depth: 1) for 2 triangles. Bounds: [1.00, 0.00, -1.00] to [1.00, 3.00, 1.00]
+[2026-12-10 00:06:15.824] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:16.482] [info] [BVH] Built 29919 nodes (bvh4: 7094, leaves: 14960, packets: 16836, max depth: 23) for 49304 triangles. Bounds: [-7.77, -0.22, -7.20] to [7.20, 10.10, 7.20]
+[2026-12-10 00:06:16.868] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+ normalization equates the real 2 m and 4 m direct peaks
+PASS D reverberant 2 m and 4 m convolution stays under the limiter
+PASS D WAV round-trip keeps the quarter-energy peak ratio
+
+Test C — one bounce, alpha 0 vs alpha 0.5, scattering 0
+  direct energy  alpha0=7.853659e-04  alpha0.5=7.853659e-04
+  reflected energy alpha0=7.814505e-04  alpha0.5=3.907252e-04  ratio=5.000000e-01
+PASS C direct sound ignores the wall absorption
+PASS C one bounce scales reflected energy by (1 - alpha)
+Direct L = 3.194436795e-05, R = 6.342976849e-05
+PASS Deterministic direct sound: both ears and ILD
+Direct ITD measured = 25, expected = 24.4898071 samples
+PASS Direct sound: right ear receives sound earlier
+Far ear with shadow = 3.19443679e-05, without shadow = 5.32406084e-05
+PASS Direct sound: head shadow attenuates far ear
+Deterministic energy = 9.53741364e-05, Monte Carlo energy = 9.55062675e-05, ratio = 0.99861652
+PASS Direct sound: energy comparison available
+Direct sound without wall = 1.166703769e-04
+Direct sound with wall = 0.000000000e+00
+PASS Deterministic direct sound: wall blocks both ears
+
+=== Validation Suite (AVX2) ===
+PASS 9.2 Direct peak at ear distance / sound speed
+Direct level change from 2 to 4 m: -5.9994301 dB
+PASS 9.2 Doubling distance lowers energy level by about 6 dB
+Frontal ITD: -0.000643933658 samples
+PASS 9.3 Frontal source arrives in the same sample at both ears
+Right-side ITD: 24.4900289 samples (expected 24.4897957)
+PASS 9.4 Right ear leads at 90 degrees
+PASS 9.5 Mirroring the source exactly swaps both direct echograms
+PASS 9.5 Mirroring the echograms and seeds exactly swaps the synthesized response
+4 kHz far-ear level relative to near ear: -6.98798166 dB
+8 kHz far-ear level relative to near ear: -8.23736941 dB
+PASS 9.5 Head shadow attenuates the far ear at 4 and 8 kHz
+Neon City model: 49304 triangles, 29919 BVH nodes
+PASS 9.6 BVH built from the complex model
+BVH vs. exhaustive scan: 35 hits, 65 misses
+PASS 9.6 BVH matches an exhaustive triangle scan
+Complex trace: 50000 rays, 206691 surface hits, 158 ear hits
+PASS 9.6 Complex trace produces finite energy in both ears
+Shoebox RT60 at 1 kHz (T30, 10 x 8 x 3 m, alpha = 0.2, diffuse walls)
+Analytical references: Eyring = 0.646126986 s, Sabine = 0.720895469 s
+32000 rays, 8 runs: mean RT60 = 0.687389704 s, standard deviation = 0.0506308248 s
+128000 rays, 8 runs: mean RT60 = 0.698129906 s, standard deviation = 0.0261281814 s
+[2026-12-10 00:06:22.119] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+PASS mean RT60 between Eyring and Sabine
+PASS RT60 spread falls with ray count (expected spread ratio 0.5, limit 0.8)
+
+Baseline before the playback change, shoebox Uniform02, power 3, 50000 rays, seed 42, head shadow, air 20 C / 50 %
+  speed of sound 343.855865 m/s
+  total energy          2m=7.411304e-03  4m=7.372820e-03  4m-2m=-2.260962e-02 dB
+  direct-window energy  2m=2.178943e-03  4m=6.198833e-04  4m-2m=-5.459359e+00 dB
+  reflected energy      2m=5.232361e-03  4m=6.752937e-03  4m-2m=1.107950e+00 dB
+Baseline playback policies:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=-0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0077  4m=0.0095  4m-2m=1.8514 dB
+  RIR peak, peak-normalize off  2m=0.0083  4m=0.0062  4m-2m=-2.5784 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-0.7270 dB
+  Wet peak, peak-normalize on   2m=1.9808  4m=3.1387  4m-2m=3.9982 dB
+  Wet RMS,  peak-normalize on   2m=0.2224  4m=0.3486  4m-2m=3.9016 dB
+  Wet peak, peak-normalize off  2m=0.0167  4m=0.0196  4m-2m=1.4197 dB
+  Wet RMS,  peak-normalize off  2m=0.0019  4m=0.0022  4m-2m=1.3231 dB
+  WavIo limiter gain, normalize on:  2m=0.4998  4m=0.3154
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+
+Test A — direct sound, maxBounces=0, 4000000 rays, seed 42
+  direct-window energy, all bands  2m=8.103498e-04  4m=2.035774e-04  4m-2m=-5.999430e+00 dB
+  direct-window energy, 1 kHz     2m=1.157643e-04  4m=2.908248e-05  4m-2m=-5.999430e+00 dB
+  echogram energy, all bands      2m=8.103498e-04  4m=2.035774e-04  4m-2m=-5.999430e+00 dB
+  ear hits 2m=312  4m=80
+PASS A direct-window contains the direct arrival
+PASS A doubling distance lowers direct-window energy by about 6 dB
+
+Test B — Uniform02, maxBounces=50, 100000 rays, seed 42
+  total energy                    2m=2.996520e-03  4m=3.264625e-03  4m-2m=3.721613e-01 dB
+  direct-window energy            2m=8.110736e-04  4m=1.949222e-04  4m-2m=-6.191989e+00 dB
+  reflected energy                2m=2.185447e-03  4m=3.069703e-03  4m-2m=1.475562e+00 dB
+  reflected/direct 2m=2.6945  4m=15.7483
+PASS B direct and reflected energy are present at 2 m and 4 m
+PASS B reflected energy exceeds the direct window
+PASS B total energy does not fall by a free-field 6 dB
+
+Measured audio (same dry 1 kHz burst, same seeds)
+Direct, 4e6 rays:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=-0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0396  4m=0.0309  4m-2m=-2.1599 dB
+  RIR peak, peak-normalize off  2m=0.0026  4m=0.0023  4m-2m=-1.0834 dB
+  RIR RMS,  peak-normalize off  2m=0.0001  4m=0.0001  4m-2m=-3.2433 dB
+  Wet peak, peak-normalize on   2m=2.0859  4m=1.9358  4m-2m=-0.6489 dB
+  Wet RMS,  peak-normalize on   2m=0.8751  4m=0.9795  4m-2m=0.9791 dB
+  Wet peak, peak-normalize off  2m=0.0055  4m=0.0045  4m-2m=-1.7323 dB
+  Wet RMS,  peak-normalize off  2m=0.0023  4m=0.0023  4m-2m=-0.1043 dB
+  WavIo limiter gain, normalize on:  2m=0.4746  4m=0.5114
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+Uniform02 room:
+  RIR peak, peak-normalize on   2m=0.9900  4m=0.9900  4m-2m=0.0000 dB
+  RIR RMS,  peak-normalize on   2m=0.0077  4m=0.0145  4m-2m=5.4805 dB
+  RIR peak, peak-normalize off  2m=0.0052  4m=0.0027  4m-2m=-5.6824 dB
+  RIR RMS,  peak-normalize off  2m=0.0000  4m=0.0000  4m-2m=-0.2019 dB
+  Wet peak, peak-normalize on   2m=2.6301  4m=5.1889  4m-2m=5.9023 dB
+  Wet RMS,  peak-normalize on   2m=0.2355  4m=0.4963  4m-2m=6.4750 dB
+  Wet peak, peak-normalize off  2m=0.0138  4m=0.0142  4m-2m=0.2199 dB
+  Wet RMS,  peak-normalize off  2m=0.0012  4m=0.0014  4m-2m=0.7926 dB
+  WavIo limiter gain, normalize on:  2m=0.3764  4m=0.1908
+  WavIo limiter gain, normalize off: 2m=1.0000  4m=1.0000
+  WAV peak dB before write=-6.0206  after PCM16 read=-6.0687
+  write messages: near="Stereo WAV je snimljen." far="Stereo WAV je snimljen."
+  quarter-energy wet RMS dB=-6.0206  normalized quarter-energy peak dB=0.0000  normalized real direct peak dB=-0.0000
+PASS D quarter energy keeps a 6 dB convolution drop and the limiter stays idle
+PASS D default peak normalization equates a 6 dB energy difference
+PASS D default p[2026-12-10 00:06:28.943] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:28.944] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:28.982] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:28.982] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:29.017] [warning] [BVH] Build called with 0 triangles
+[2026-12-10 00:06:29.018] [info] [BVH] Built 1 nodes (bvh4: 1, leaves: 1, packets: 1, max depth: 1) for 2 triangles. Bounds: [1.00, 0.00, -1.00] to [1.00, 3.00, 1.00]
+[2026-12-10 00:06:29.018] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:30.747] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+[2026-12-10 00:06:31.176] [info] [BVH] Built 9 nodes (bvh4: 2, leaves: 5, packets: 5, max depth: 5) for 12 triangles. Bounds: [-5.00, 0.00, -4.00] to [5.00, 3.00, 4.00]
+eak normalization equates the real 2 m and 4 m direct peaks
+PASS D reverberant 2 m and 4 m convolution stays under the limiter
+PASS D WAV round-trip keeps the quarter-energy peak ratio
+
+Test C — one bounce, alpha 0 vs alpha 0.5, scattering 0
+  direct energy  alpha0=7.853220e-04  alpha0.5=7.853220e-04
+  reflected energy alpha0=7.812836e-04  alpha0.5=3.906418e-04  ratio=5.000000e-01
+PASS C direct sound ignores the wall absorption
+PASS C one bounce scales reflected energy by (1 - alpha)
+Direct L = 3.194436795e-05, R = 6.342976849e-05
+PASS Deterministic direct sound: both ears and ILD
+Direct ITD measured = 25, expected = 24.4898071 samples
+PASS Direct sound: right ear receives sound earlier
+Far ear with shadow = 3.19443679e-05, without shadow = 5.32406084e-05
+PASS Direct sound: head shadow attenuates far ear
+Deterministic energy = 9.53741364e-05, Monte Carlo energy = 9.5505559e-05, ratio = 0.998623927
+PASS Direct sound: energy comparison available
+Direct sound without wall = 1.166703769e-04
+Direct sound with wall = 0.000000000e+00
+PASS Deterministic direct sound: wall blocks both ears
+
+--- Phase 6 Cross-Backend Physical Parity (Serial vs SSE2 vs AVX2) ---
+PASS 9.2 Direct peak at ear distance / sound speed
+Direct level change from 2 to 4 m: -6.0136275 dB
+PASS 9.2 Doubling distance lowers energy level by about 6 dB
+Frontal ITD: -0.000652382716 samples
+PASS 9.3 Frontal source arrives in the same sample at both ears
+Right-side ITD: 24.4900307 samples (expected 24.4897957)
+PASS 9.4 Right ear leads at 90 degrees
+PASS 9.5 Mirroring the source exactly swaps both direct echograms
+PASS 9.5 Mirroring the echograms and seeds exactly swaps the synthesized response
+4 kHz far-ear level relative to near ear: -6.98887163 dB
+8 kHz far-ear level relative to near ear: -8.23825976 dB
+PASS 9.5 Head shadow attenuates the far ear at 4 and 8 kHz
+PASS 9.2 Direct peak at ear distance / sound speed
+Direct level change from 2 to 4 m: -5.9994301 dB
+PASS 9.2 Doubling distance lowers energy level by about 6 dB
+Frontal ITD: -0.000643933658 samples
+PASS 9.3 Frontal source arrives in the same sample at both ears
+Right-side ITD: 24.4900289 samples (expected 24.4897957)
+PASS 9.4 Right ear leads at 90 degrees
+PASS 9.5 Mirroring the source exactly swaps both direct echograms
+PASS 9.5 Mirroring the echograms and seeds exactly swaps the synthesized response
+4 kHz far-ear level relative to near ear: -6.98798166 dB
+8 kHz far-ear level relative to near ear: -8.23736941 dB
+PASS 9.5 Head shadow attenuates the far ear at 4 and 8 kHz
+1M rays diffuse shoebox (Eyring=0.646127 s, Sabine=0.720895 s):
+  Serial: E=0.0102603 RT60=0.669696 s
+  SSE2:   E=0.0104685 RT60=0.678776 s (dE=2.02946%, dRT60=1.35585%)
+  AVX2:   E=0.0104798 RT60=0.68027 s (dE_serial=2.13992%, dE_sse2=0.108265%, dRT60_serial=1.57905%)
+PASS 6.2 1M-ray RT60 between Eyring and Sabine and agrees across backends
+PASS 6.2 1M-ray EchogramEnergy agrees across Serial, SSE2, and AVX2
+
+====================================
+ALL TESTS PASSED
+====================================
+EXIT=0

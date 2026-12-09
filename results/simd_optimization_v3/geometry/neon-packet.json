@@ -1,0 +1,18 @@
+[
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\src\\AcousticsSerialBench.exe",
+  "--rays",
+  "50000",
+  "--variant",
+  "avx2",
+  "--warmup",
+  "1",
+  "--repeats",
+  "5",
+  "--csv",
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\simd_optimization_v3\\geometry\\neon-packet.csv",
+  "--neon",
+  "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\assets\\models\\gltf\\dragon_gate_inn_with_neon\\scene.gltf",
+  "--bvh4",
+  "--packet-bvh",
+  "--no-audio"
+]

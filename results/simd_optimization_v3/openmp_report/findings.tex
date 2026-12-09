@@ -1,0 +1,24 @@
+Na 250.000 zraka medijana pada s 4634{,}88 ms za Serial na 694{,}84 ms za
+jednonitni AVX2 i 334{,}23 ms za AVX2 s osam niti i guided rasporedom.
+Doprinos samo vektorizacije je $6{,}67\times$,
+dodatni doprinos OpenMP-a na istom AVX2 kernelu $2{,}08\times$,
+a kombinacija $13{,}87\times$ prema Serialu. Scalar + OpenMP daje
+$3{,}64\times$ prema Serialu. Kada se uključe i
+računske faze izvan trasiranja, AVX2 + OpenMP postiže
+$2{,}59\times$
+prema Serialu. Doprinos OpenMP-a ukupnom AVX2 vremenu je
+$1{,}10\times$.
+
+Na 50.000 zraka najniža medijana za AVX2 je
+72{,}16 ms uz 4 niti i
+raspored static. Veći broj logičkih niti stoga treba
+vrednovati po veličini problema i po rasporedu. Eksperiment s 24 trougla
+i pregradama daje 204{,}25 ms jednonitno i
+104{,}56 ms s četiri niti i static rasporedom.
+
+Provjere raspodjele rada, redukcije, numeričke reproduktivnosti
+i direktnog zvuka po izvoru prolaze. Svi OpenMP benchmarki koriste
+neizmijenjeni raspoređivač i postojeći model redukcije. Radnici AVX2
+zadržavaju uporediv broj fizičkih događaja unutar iste scene;
+neznatne razlike zbira energije zbog rasporeda sabiranja su zapisane
+u logovima. Veći dio dodatnog ubrzanja odnosi se na trasiranje.

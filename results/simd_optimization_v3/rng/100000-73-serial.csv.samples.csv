@@ -1,0 +1,4 @@
+variant,threads,rays,seed,phase,repeat,ms
+serial,1,100000,73,geometry,1,0.000700
+serial,1,100000,73,bvh_build,1,0.005300
+serial,1,100000,73,trace,1,1320.527300

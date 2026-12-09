@@ -1,0 +1,23 @@
+AcousticsSerialBench
+Shoebox 10.000 x 3.000 x 8.000 m, center (0.000, 1.500, 0.000), Uniform02, subdivisions 0
+Source omni (0.000, 1.500, -1.500), power 3
+Listener (0.000, 1.500, 0.500), head shadow on
+Seed 42, max bounces 50, duration 2.000 s, air 20 C / 50 %
+Repeats 5, warmup 1, audio
+
+[avx2] Rays 250000  seed 42  speed 343.856 m/s
+  triangles 12
+  geometry  mean 0.000900 ms  median 0.000900 ms  min 0.000900 ms  stddev 0.000000 ms
+  bvh_build  mean 0.005340 ms  median 0.005100 ms  min 0.005000 ms  stddev 0.000550 ms
+TRACE_BEGIN rays=250000 repeats=5
+TRACE_END
+  trace  mean 765.793880 ms  median 694.837500 ms  min 689.670200 ms  stddev 102.431229 ms  326458.6 rays/s  16601146.0 segments/s
+  threads 1  emitted 250000  segments 12713056  surfaceHits 12711565  earHits 756  headOcclusions 114  escaped 1491  russianRoulette 0  checksum 0.00876199582825292
+  rir  mean 245.952340 ms  median 247.346900 ms  min 230.351700 ms  stddev 10.242559 ms
+  convolve  mean 1731.462700 ms  median 1715.289300 ms  min 1678.053900 ms  stddev 59.652158 ms
+
+=== SIMD Speedup & Amdahl Breakdown ===
+Rays=250000
+  avx2  trace=765.79 ms  S_simd=0.00x  rays/s=326458.6  segments/s=16601146.0  | shares: bvh=0.00% trace=27.92% rir=8.97% convolve=63.12%
+
+Consume sink -0.00000016710396912

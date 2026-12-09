@@ -1,0 +1,23 @@
+SIMD_PROFILE avx2 total_ns=863589700 attenuation_calls=190758 attenuation_ns=15642000 receiver_calls=190758 receiver_ns=9905300 geometry_calls=190758 geometry_ns=771463800 node_visits=21439338 triangle_packets4=2 triangle_tests8=10548502 packets=190758 full_packets=190712 active_lanes=1525921 refills=25920 packet_node_lanes=38711693 deferred_lanes=0
+AcousticsSerialBench
+Shoebox 10.000 x 3.000 x 8.000 m, center (0.000, 1.500, 0.000), Uniform02, subdivisions 0
+Source omni (0.000, 1.500, -1.500), power 3
+Listener (0.000, 1.500, 0.500), head shadow on
+Seed 42, max bounces 50, duration 2.000 s, air 20 C / 50 %
+Repeats 1, warmup 1, profile, no audio
+
+[avx2] Rays 30000  seed 42  speed 343.856 m/s
+  triangles 768
+  geometry  mean 0.136400 ms  median 0.136400 ms  min 0.136400 ms  stddev 0.000000 ms
+  bvh_build  mean 0.455400 ms  median 0.455400 ms  min 0.455400 ms  stddev 0.000000 ms
+TRACE_BEGIN rays=30000 repeats=1
+SIMD_PROFILE avx2 total_ns=815784500 attenuation_calls=190758 attenuation_ns=14579900 receiver_calls=190758 receiver_ns=9285800 geometry_calls=190758 geometry_ns=730854100 node_visits=21439338 triangle_packets4=2 triangle_tests8=10548502 packets=190758 full_packets=190712 active_lanes=1525921 refills=25920 packet_node_lanes=38711693 deferred_lanes=0
+TRACE_END
+  trace  mean 818.880800 ms  median 818.880800 ms  min 818.880800 ms  stddev 0.000000 ms  36635.4 rays/s  1863422.6 segments/s
+  threads 1  emitted 30000  segments 1525921  surfaceHits 1525740  earHits 102  headOcclusions 18  escaped 181  russianRoulette 0  checksum 0.01038935570982681
+
+=== SIMD Speedup & Amdahl Breakdown ===
+Rays=30000
+  avx2  trace=818.88 ms  S_simd=0.00x  rays/s=36635.4  segments/s=1863422.6  | shares: bvh=0.06% trace=99.93% rir=0.00% convolve=0.00%
+
+Consume sink 102.01038935570983313

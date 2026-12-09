@@ -1,0 +1,16 @@
+variant,threads,rays,seed,phase,repeat,ms
+sse2,1,50000,42,geometry,1,0.001100
+sse2,1,50000,42,geometry,2,0.001000
+sse2,1,50000,42,geometry,3,0.001100
+sse2,1,50000,42,geometry,4,0.001000
+sse2,1,50000,42,geometry,5,0.001000
+sse2,1,50000,42,bvh_build,1,0.007800
+sse2,1,50000,42,bvh_build,2,0.006600
+sse2,1,50000,42,bvh_build,3,0.006000
+sse2,1,50000,42,bvh_build,4,0.006000
+sse2,1,50000,42,bvh_build,5,0.005800
+sse2,1,50000,42,trace,1,583.752400
+sse2,1,50000,42,trace,2,586.825000
+sse2,1,50000,42,trace,3,712.487100
+sse2,1,50000,42,trace,4,632.976700
+sse2,1,50000,42,trace,5,620.605100
