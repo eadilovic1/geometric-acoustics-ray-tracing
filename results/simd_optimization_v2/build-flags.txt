@@ -1,0 +1,15 @@
+18:ACOUSTICS_ENABLE_OPENMP:BOOL=ON
+21:ACOUSTICS_ENABLE_SIMD_PROFILE:BOOL=OFF
+164:CMAKE_BUILD_TYPE:STRING=Release
+170:CMAKE_CXX_COMPILER:FILEPATH=C:/msys64/ucrt64/bin/c++.exe
+190:CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+891:CMAKE_GENERATOR:INTERNAL=MinGW Makefiles
+
+CXX_DEFINES = -DACOUSTICS_HAS_OPENMP=1 -DIMGUI_IMPL_OPENGL_LOADER_GLAD -DSPDLOG_COMPILED_LIB
+CXX_FLAGS = -O3 -DNDEBUG -fopenmp
+# Custom options: src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulationAVX2.cpp.obj_OPTIONS = -mavx2;-mfma
+
+Algorithm Hash                                                             Path
+--------- ----                                                             ----
+SHA256    D0116AF513D36D51379DE758AEAD52DD7CCA17771492218803326BC41E719346 C:\Users\lamij\geometric-acoustics-ray-tracing\build\simd-baseline\src\AcousticsSerialBench-baseline.exe
+SHA256    57DF5D370F01CAEEE2EAD08EF9CEBEABEC63B479C1A5DCD266F5EDFFAFA72050 C:\Users\lamij\geometric-acoustics-ray-tracing\build\simd-baseline\src\AcousticsSerialBench.exe

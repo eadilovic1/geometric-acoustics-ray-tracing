@@ -1,0 +1,236 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath,booktabs,graphicx}
+\usepackage[hidelinks]{hyperref}
+
+\title{Optimizacija SIMD trasiranja u geometrijskoj akustici}
+\author{Paralelni računarski sistemi \\ Elektrotehnički fakultet Univerziteta u Sarajevu}
+\date{Decembar 2026.}
+
+\begin{document}
+\maketitle
+
+\section{Početno stanje}
+
+Referenca je optimizovani kod iz commita \texttt{2202935}. Serial koristi skalarni
+binarni BVH i \texttt{std::exp}. SSE2 prebacuje geometriju na jednu zraku prema
+četiri AABB kutije ili trougla i obrađuje sedam opsega kao dva vektora po četiri
+elementa. AVX2 održava osam zraka u \texttt{RayBatch8} i koristi packed instrukcije
+za emisiju, slabljenje energije, refleksiju, normalizaciju, prijemnik i slučajne
+vrijednosti. Za geometriju izdvaja ishodište, smjer i inverzni smjer svake zrake,
+poziva \texttt{IntersectBVH4Core}, zatim učitava dobijenu udaljenost, normalu i
+materijal nazad u obradu osam zraka.
+
+\section{Metodologija}
+
+Mjerenja su provedena na Intel Core i5-1035G1 s četiri fizička jezgra i osam
+logičkih niti, Windows build 26300, GCC 16.2.0 i CMake 4.4.4. Lokalno nisu pronađeni MSVC ili Clang.
+GNU provjera lokalnog procesora prijavila je SSE2, AVX2, FMA i AVX-512.
+Program koristi postojeću provjeru AVX2/FMA pri izvršavanju.
+Release je konfigurisan sa \texttt{-O3 -DNDEBUG}, a samo AVX2 prevodna jedinica
+dobija \texttt{-mavx2 -mfma}. GNU OpenMP se može uključiti pri izvršavanju.
+Jednonitna mjerenja su izvršena uz isključenu OpenMP raspodjelu.
+Nije korišten \texttt{fast-math}.
+
+Za svaku varijantu i veličinu izvedeno je najmanje jedno zagrijavanje i pet
+mjerenih prolaza. Početna i završna serija koriste 50.000, 100.000, 250.000,
+500.000 i 1.000.000 zraka. Završno poređenje na 250.000 zraka koristi devet
+prolaza. Sjeme je 42, izvor je omnidirekcijski, granica refleksija je 50.
+Početna prostorija ima dimenzije $10 \times 3 \times 8$ m, materijal
+\texttt{Uniform02} i trajanje 2 s. Koristi se isti položaj izvora i prijemnika,
+model zraka, temperatura, vlažnost i granice presjeka za svaki backend unutar
+jedne scene.
+
+Trasiranje obuhvata \texttt{Simulator::Run}. Zbir faza u ponavljanju $i$ je zbir
+vremena izgradnje geometrije, izgradnje BVH-a, trasiranja, sinteze RIR-a i
+konvolucije s odgovarajućim indeksom $i$. Faze se mjere zasebno.
+CSV s pojedinačnim vremenima omogućava izračun prosjeka, medijane, standardne
+devijacije uzorka, minimuma, maksimuma i propusnosti. Brzina trasiranja se
+poredi medijanom. Izvršavanja se odvijaju u seriji, a redoslijed backenda
+i stanje napajanja nisu eksperimentalno randomizovani. Početni AVX2 pri
+milion zraka ima značajno rasipanje i zato se zaključak o uzroku ubrzanja
+oslanja i na zasebno poređenje istog broja zraka i kontrolu istog builda.
+
+\section{Profilisanje i asembler}
+
+Opcioni softverski brojači u \texttt{SimdProfile.h} mjere faze unutar radnika.
+Za AVX2 na 50.000 zraka, na mjerenom prolazu geometrija je zauzela približno
+65\% instrumentiranog radnika, slabljenje oko 6,5\%, a prijemnik oko 4\%.
+Izvršeno je 5.083.219 poziva AABB4, 3.585.160 testova paketa trouglova
+i 46.640 popuna paketa. Od 317.751 paketa, 317.701 je imao osam
+aktivnih traka. Prosjek je 7,9993. Brojevi opisuju ovaj par scene i postavki.
+Četverostruki geometrijski paketi dodatno imaju nulte, nepopunjene slotove
+kada list sadrži manje od četiri trougla.
+
+U SSE2 je izmjereno 2.541.911 poziva \texttt{AttenuateSse2}, što uključuje i
+slabljenje za zabilježene pogotke prijemnika. Dva poziva \texttt{Exp4} računaju
+sedam opsega i osmu popunjenu traku koja se maskira pri zapisu. Vremenski
+instrumentirani pozivi učestvuju s približno 14\% u vremenu instrumentiranog
+SSE2 radnika. Pozivi mjerača mijenjaju trajanje veoma kratkih faza,
+posebno kod SSE2, pa se rezultat ne može direktno porediti s ranijim
+uzorkovanjem od 22\%. Procenti služe za identifikovanje dominantnog posla.
+Test \texttt{std::exp}, \texttt{Exp4} i \texttt{Exp8} koristi 131.072
+argumenata iz intervala $[-16,0]$. Obje aproksimacije imaju maksimalnu
+apsolutnu grešku $1{,}79\cdot 10^{-7}$ i maksimalnu relativnu grešku
+$2{,}53\cdot 10^{-7}$ u tom uzorku pri AVX2 kompajliranju. Dodatni čisti SSE2 build iste
+mikromjere daje $3{,}37\cdot 10^{-7}$ maksimalne relativne greške
+za \texttt{Exp4}. U AVX2 buildu medijane su 8,38 ns za
+\texttt{std::exp}, 1,81 ns za \texttt{Exp4} i 0,61 ns za
+\texttt{Exp8} po elementu. U SSE2 buildu medijane su 4,42 ns i
+1,34 ns. Poređenja između procesa te dvije konfiguracije uključuju
+varijaciju mjerenja.
+
+Objektni kod analiziran je pomoću \texttt{objdump}. Datoteka
+\texttt{assembly.csv} razdvaja statičke packed i skalarne mnemonike,
+FMA, YMM operande, pozive i pristupe preko pokazivača steka. Broj pristupa
+steku uključuje lokalne nizove i ne predstavlja mjerenje preljeva registara.
+Broj statičkih instrukcija se razlikuje od broja izvršenih instrukcija.
+U zasebnom simbolu za \texttt{AttenuateSse2} vidi se 80 packed
+\texttt{ps} i 13 skalarnih \texttt{ss} mnemonika, bez poziva.
+Polinom \texttt{Exp4} je uvršten u tijelo funkcije. U AVX2
+radniku vide se i YMM operandi, FMA instrukcije i pristupi gotovim
+skalarnim rezultatima preko steka. \texttt{CheckReceiver8} ima odvojen
+simbol za dio putanje, što ukazuje na ograničeno umetanje koda.
+Windows Performance Recorder je prijavio \texttt{0xc5585011}.
+MinGW \texttt{gprof} je završio bez zabilježenih uzoraka, pa su za
+atribuciju vremena korišteni softverski brojači. Hardverske
+metrike ciklusa, IPC, CPI, promašaja predmemorije i pogrešno predviđenih
+grananja nisu izmjerene.
+
+\section{Eksperimenti i izbor algoritma}
+
+\paragraph{Direktno testiranje osam zraka.}
+Stari radnik izdvaja svaku aktivnu traku, obilazi BVH4 i vraća rezultate u
+SoA. Novi radnik za do 12 trouglova jednom pripremi rubove trouglova.
+Za svaki trougao računa vektorske razlike, vektorske i skalarne proizvode,
+determinantu i baricentričke brojnike osam zraka paralelno.
+Vrijednosti $u$, $v$ i $t$ provjeravaju se maskama prije dijeljenja.
+Najbliže udaljenosti i indeksi pobjednika ažuriraju se u registrima.
+Po završetku se izdvajaju podaci pobjedničkog trougla iz aktivnih traka.
+Trake s jednako bliskim kandidatima koriste postojeći BVH4 kako bi zadržale
+njegov odabir u slučaju izjednačenja.
+
+\begin{verbatim}
+// Pocetno: svaka aktivna traka pokrece zaseban obilazak.
+bvh_detail::IntersectBVH4Core<false>(..., origin, dir, invDir, ...);
+// Novi kernel ostavlja najblize udaljenosti u Float8.
+const Float8 hit = packet_geometry::IntersectTriangle8(...);
+closest = Blend(hit, distance, closest);
+\end{verbatim}
+
+\paragraph{AABB paketi i širi geometrijski paketi.}
+Izolovani test računa iste parove zraka i primitiva u oba smjera pakovanja.
+Slab kernel za osam traka posebno obrađuje paralelnu zraku na granici
+kutije, paralelnu zraku van kutije i recipročnu vrijednost koja pređe u
+beskonačnost. Test obuhvata i granične $t$ vrijednosti. Kod presjeka osam zraka po trouglu izmjereno je
+4,63 ns po paru, a kod postojećeg kernela četiri trougla 8,81 ns.
+Pakovanje osam trouglova dalo je 4,26 ns po paru u izolaciji. Izolovano
+mjerenje ne obuhvata cijenu izgradnje i obilaska šireg stabla, pa ta
+varijanta nema rezultat kompletnog simulatora. Širi paketi trouglova
+i kutija testirani su izolovano. Za velike scene izabrana je postojeća
+BVH4 putanja. Direktno testiranje svih trouglova nakon svake refleksije
+ima trošak linearan u broju trouglova.
+
+\paragraph{Odbačeni eksperimenti.}
+Broadcast materijala kada sve aktivne trake imaju isti ID nije pokazao
+korist u mjerenjima BVH4 radnika. Presjek s ravninama prepoznate pravougaone prostorije postigao
+je niže vrijeme trasiranja, uz različite brojače refleksija i drugačiji zbir
+energije. Na 100.000 zraka broj segmenata bio je 5.085.575 umjesto
+5.085.581, a zbir energije 0,00787638 umjesto 0,00787939.
+Za produkcijsku putanju izabran je direktni Möller--Trumbore kernel koji je
+zadržao istu geometrijsku formulaciju presjeka. Kod eksperimenata dostupan je
+u commitu \texttt{9ab49eb}.
+
+\paragraph{Divergencija.}
+Stara arhitektura održava popunjenost ponovnim inicijalizovanjem završenih
+traka uz RNG stanje vezano za indeks zrake. Puna popunjenost akustičkih
+paketa ne znači koherentan obilazak BVH-a, jer zrake mogu pratiti različite
+putanje. Direktna putanja izbjegava sortiranje i stek. Grupisanje po smjeru
+ili čvoru i alternativne kompakcije nisu mjerene kao zasebne implementacije.
+Na ovoj maloj sceni, dobit od poboljšanja već gotovo pune popunjenosti
+ograničena je na završetak obrade. Za složenije scene potreban je zaseban
+eksperiment s koherentnim paketnim obilaskom.
+
+\section{Scene i validacija}
+
+Srednja scena dobija se s tri iteracije podjele svakog trougla na četiri,
+odnosno ima 768 trouglova i istu fizikalnu prostoriju.
+Kompleksna scena s 49.304 trougla učitava Neon City glTF preko Assimp-a,
+s primijenjenim transformacijama modela. Podjela zidova izoluje uticaj
+gustoće geometrije, dok Neon City mijenja i topologiju scene i udio zraka
+koje napuštaju scenu. Koristi 0,3 s trajanja i položaj prijemnika
+$(0,1,2)$ te izvora $(0,1,2{,}5)$ iz validacijske scene. Za poređenje
+backendova dodijeljen je uniformni akustički materijal.
+
+Testirane su veličine 1, 7, 8, 9, 17 i 1003. Novi testovi provjeravaju
+iste brojače i echogram naspram BVH4 s istim RNG-om i uključenim direktnim
+zvukom. Zasebna validacija provjerava i geometrijske presjeke, prepreke,
+refleksije, slabljenje, ITD, ILD, RT60, RIR i konvoluciju. Dvije provjere
+serijske i SIMD energije u \texttt{AcousticsStepTests} padaju i na
+referentnom commitu. Pri 100.000 zraka razlike SSE2 i AVX2 u odnosu na Serial
+iznose približno 7,8\%, uz postojeći prag od 5\%. Ostao je isti prag.
+Serial i SIMD koriste različite RNG tokove. Razlika koja već postoji na
+početnom buildu dokumentovana je odvojeno od poređenja dvije AVX2 putanje. \texttt{AcousticsValidationTests --backend all}
+prolazi na oba builda. U testu od milion zraka u difuznoj prostoriji
+izračunati AVX2 RT60 iznosi 0,68027 s, uz Eyringovu referencu 0,64613 s i
+Sabineovu 0,72090 s. Serijski rezultat je 0,66970 s.
+
+\section{Performanse i Amdahlov zakon}
+
+Ubrzanje trasiranja $S_\mathrm{trace}$ je omjer medijana vremena Serial i
+odgovarajuće varijante. Analogno se računa ubrzanje zbira računskih faza.
+OpenMP efikasnost je $E(p)=T_{\mathrm{OMP},1}/(pT_{\mathrm{OMP},p})$.
+Kombinovano ubrzanje koristi Serial bez OpenMP-a u brojniku, a novi AVX2
+s OpenMP-om u nazivniku. Učinak broja niti mjeri se odvojeno od direktnog
+pakovanja geometrije.
+
+Za udio $f$ vremena koje optimizovani dio zauzima važi
+\[
+S = \frac{1}{(1-f)+f/S_{\rm dio}}.
+\]
+Instrumentirani udio geometrije od približno 65\% daje indikativni plafon
+od približno $2{,}9\times$ u odnosu na početni AVX2, kada bi trošak te faze
+potpuno nestao i ostalo vrijeme bilo isto. Konvolucija i sinteza RIR-a
+ograničavaju ukupno ubrzanje čak i kada se trasiranje znatno ubrza.
+Procjena je specifična za opisanu konfiguraciju, scene i implementaciju.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{baseline.png}
+\caption{Referentno trasiranje i zbir svih računskih faza.}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{openmp.png}
+\caption{Skaliranje trasiranja pri 50.000 zraka na jednoj do osam niti.}
+\end{figure}
+
+\input{tabele.tex}
+
+\clearpage
+\section{Zaključak}
+
+Pri 250.000 zraka medijana trasiranja iznosi 3.601,68 ms za Serial,
+1.518,47 ms za AVX2 BVH4 u istom buildu i 729,62 ms za direktne AVX2
+pakete. Novi kernel time postiže $4{,}94\times$ prema Serial i
+$2{,}08\times$ prema AVX2 BVH4. Osam OpenMP niti s rasporedom guided
+daje 261,43 ms, odnosno $13{,}78\times$ prema Serial i $2{,}79\times$
+prema jednonitnom direktnom kernelu. Na 50.000 zraka najkraće
+trasiranje izmjereno je sa četiri niti i rasporedom static (72,24 ms).
+Na 250.000 zraka dodatno mjerenje iste konfiguracije daje 349,41 ms.
+Ubrzanja zbira svih faza su
+$2{,}26\times$ za direktni AVX2 i $2{,}87\times$ za njegovu kombinaciju
+s OpenMP-om. U ovom paru udio trasiranja Serial iznosi oko 72\%,
+što daje teorijski plafon ukupnog ubrzanja od oko $3{,}6\times$
+ako se mijenja samo trasiranje.
+
+Direktno pakovanje daje dodatnu korist u malim scenama, gdje skalarni
+odabir BVH čvorova i prebacivanje podataka zauzimaju veliki udio trasiranja.
+Rezultati kompleksnih scena pokazuju šta postiže BVH4 kada se veća geometrija
+obradi istim akustičkim radnikom. Ubrzanje od 10--15 puta nije postignuto
+samo vektorizacijom. Za dalje unapređenje većih scena vrijedi ispitati
+paketni obilazak koji mjeri koherentnost po čvoru, a za ukupno vrijeme
+posebno analizirati sintezu i konvoluciju.
+
+\end{document}

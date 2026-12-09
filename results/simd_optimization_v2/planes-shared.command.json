@@ -1,0 +1,16 @@
+[
+    "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\src\\AcousticsSerialBench.exe",
+    "--warmup",
+    "1",
+    "--repeats",
+    7,
+    "--csv",
+    "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\simd_optimization_v2\\planes-shared.csv",
+    "--variant",
+    "avx2",
+    "--rays",
+    "100000",
+    "--no-audio",
+    "--shoebox-geometry",
+    "--shared-material"
+]

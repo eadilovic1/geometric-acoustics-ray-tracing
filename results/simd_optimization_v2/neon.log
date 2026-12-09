@@ -1,0 +1,47 @@
+AcousticsSerialBench
+Neon City "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\assets\\models\\gltf\\dragon_gate_inn_with_neon\\scene.gltf", Uniform02
+Source omni (0.000, 1.000, 2.500), power 3
+Listener (0.000, 1.000, 2.000), head shadow on
+Seed 42, max bounces 50, duration 0.300 s, air 20 C / 50 %
+Repeats 5, warmup 1, audio
+
+[serial] Rays 50000  seed 42  speed 343.856 m/s
+  triangles 49304
+  geometry  mean 22.730000 ms  median 21.093700 ms  min 20.487200 ms  stddev 2.784107 ms
+  bvh_build  mean 43.171880 ms  median 43.264200 ms  min 40.106600 ms  stddev 2.679111 ms
+TRACE_BEGIN rays=50000 repeats=5
+TRACE_END
+  trace  mean 328.799760 ms  median 329.399200 ms  min 318.380500 ms  stddev 9.767819 ms  152068.2 rays/s  787214.7 segments/s
+  threads 1  emitted 50000  segments 258836  surfaceHits 208904  earHits 165  headOcclusions 8  escaped 49932  russianRoulette 0  checksum 0.08047901467239171
+  rir  mean 16.455520 ms  median 16.234700 ms  min 16.040000 ms  stddev 0.582449 ms
+  convolve  mean 381.335020 ms  median 418.472700 ms  min 219.001300 ms  stddev 92.483374 ms
+
+[sse2] Rays 50000  seed 42  speed 343.856 m/s
+  triangles 49304
+  geometry  mean 33.477660 ms  median 32.995400 ms  min 27.998300 ms  stddev 4.894945 ms
+  bvh_build  mean 99.291320 ms  median 96.082800 ms  min 94.885000 ms  stddev 5.659612 ms
+TRACE_BEGIN rays=50000 repeats=5
+TRACE_END
+  trace  mean 289.643020 ms  median 283.241800 ms  min 248.972400 ms  stddev 38.312864 ms  172626.3 rays/s  894428.6 segments/s
+  threads 1  emitted 50000  segments 259065  surfaceHits 209142  earHits 160  headOcclusions 8  escaped 49923  russianRoulette 0  checksum 0.07964758153267582
+  rir  mean 27.490020 ms  median 26.230800 ms  min 25.007800 ms  stddev 2.586416 ms
+  convolve  mean 407.225300 ms  median 423.949500 ms  min 357.198500 ms  stddev 31.371449 ms
+
+[avx2] Rays 50000  seed 42  speed 343.856 m/s
+  triangles 49304
+  geometry  mean 36.100260 ms  median 39.124600 ms  min 27.448500 ms  stddev 6.452218 ms
+  bvh_build  mean 70.603760 ms  median 72.777600 ms  min 57.202700 ms  stddev 8.226654 ms
+TRACE_BEGIN rays=50000 repeats=5
+TRACE_END
+  trace  mean 279.393020 ms  median 289.799400 ms  min 253.234700 ms  stddev 22.322356 ms  178959.4 rays/s  927242.2 segments/s
+  threads 1  emitted 50000  segments 259065  surfaceHits 209142  earHits 160  headOcclusions 8  escaped 49923  russianRoulette 0  checksum 0.07964535896854841
+  rir  mean 31.483740 ms  median 31.374300 ms  min 29.614300 ms  stddev 1.521508 ms
+  convolve  mean 409.877880 ms  median 411.066500 ms  min 363.823500 ms  stddev 45.009569 ms
+
+=== SIMD Speedup & Amdahl Breakdown ===
+Rays=50000
+  avx2  trace=279.39 ms  S_simd=1.18x  rays/s=178959.4  segments/s=927242.2  | shares: bvh=8.53% trace=33.77% rir=3.80% convolve=49.53%
+  serial  trace=328.80 ms  S_simd=1.00x  rays/s=152068.2  segments/s=787214.7  | shares: bvh=5.45% trace=41.49% rir=2.08% convolve=48.12%
+  sse2  trace=289.64 ms  S_simd=1.14x  rays/s=172626.3  segments/s=894428.6  | shares: bvh=11.58% trace=33.79% rir=3.21% convolve=47.51%
+
+Consume sink 0.00000018974743333

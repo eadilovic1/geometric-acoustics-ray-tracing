@@ -1,0 +1,14 @@
+[
+    "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\build\\simd-baseline\\src\\AcousticsSerialBench.exe",
+    "--warmup",
+    "1",
+    "--repeats",
+    9,
+    "--csv",
+    "C:\\Users\\lamij\\geometric-acoustics-ray-tracing\\results\\simd_optimization_v2\\paired-original.csv",
+    "--rays",
+    "250000",
+    "--variant",
+    "avx2",
+    "--bvh4"
+]

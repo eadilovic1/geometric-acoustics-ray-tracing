@@ -1,0 +1,86 @@
+-- Including Win32 support
+-- Build spdlog: 1.15.3
+-- Build type: Release
+-- Using the multi-header code from C:/Users/lamij/geometric-acoustics-ray-tracing/build/_deps/json-src/include/
+cmake : CMake Warning (deprecated) at build/_deps/glm-src/CMakeLists.txt:1 (cmake_minimum_required):
+At line:3 char:1
++ cmake --build build/simd-baseline --parallel 6 --target AcousticsSeri ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (CMake Warning (...imum_required)::String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build/_deps/glm-src/CMakeLists.txt:2 (cmake_policy):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- GLM: Version 1.0.1
+-- GLM: Build with C++ features auto detection
+-- Shared libraries disabled
+-- compiling zlib from sources
+-- Build an import-only version of Assimp.
+-- tinyusdz disabled
+-- Enabled importer formats: OBJ FBX GLTF
+-- Disabled importer formats: AMF 3DS AC ASE ASSBIN B3D BVH COLLADA DXF CSM HMP IRRMESH IQM IRR LWO LWS M3D MD2 MD3 MD5 MDC MDL NFF NDO OFF OGRE OPENGEX PLY MS3D COB BLEND IFC XGL Q3D Q3BSP RAW SIB SMD STL TERRAGEN 3D USD X X3D 3MF MMD
+-- OpenMP ray tracing enabled (-fopenmp)
+-- Configuring done (0.9s)
+-- Generating done (1.2s)
+-- Build files have been written to: C:/Users/lamij/geometric-acoustics-ray-tracing/build/simd-baseline
+[  0%] Built target glm
+[  1%] Built target glad
+[  5%] Built target spdlog
+[ 13%] Built target zlibstatic
+[ 22%] Built target glfw
+[ 26%] Built target imgui
+[ 75%] Built target assimp
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/app/Application.cpp.obj
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/BVH.cpp.obj
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulation.cpp.obj
+[ 75%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AcousticSimulationAVX2.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/DirectSound.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/RoomMetrics.cpp.obj
+[ 76%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/ImpulseResponse.cpp.obj
+[ 77%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/AudioConvolution.cpp.obj
+[ 77%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/acoustics/WavIo.cpp.obj
+[ 77%] Building CXX object src/CMakeFiles/RendererLib.dir/opengl/ui/RendererUI.cpp.obj
+[ 78%] Linking CXX static library libRendererLib.a
+[100%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsSerialBench.dir/opengl/acoustics/AcousticsSerialBench.cpp.obj
+[100%] Linking CXX executable AcousticsSerialBench.exe
+[100%] Built target AcousticsSerialBench
+[  1%] Built target glad
+[  1%] Built target glm
+[  8%] Built target zlibstatic
+[ 18%] Built target glfw
+[ 22%] Built target spdlog
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsStepTests.dir/opengl/acoustics/AcousticsStepTests.cpp.obj
+[100%] Linking CXX executable AcousticsStepTests.exe
+[100%] Built target AcousticsStepTests
+[  1%] Built target glad
+[  8%] Built target zlibstatic
+[  8%] Built target glm
+[ 18%] Built target glfw
+[ 22%] Built target spdlog
+[ 25%] Built target imgui
+[ 74%] Built target assimp
+[ 98%] Built target RendererLib
+[100%] Building CXX object src/CMakeFiles/AcousticsValidationTests.dir/opengl/acoustics/AcousticsValidationTests.cpp.obj
+[100%] Linking CXX executable AcousticsValidationTests.exe
+[100%] Built target AcousticsValidationTests

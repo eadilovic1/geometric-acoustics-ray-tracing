@@ -1,0 +1,6 @@
+object,symbol,packed_ps,scalar_ss,fma,ymm_operands,stack_operands,calls,vzeroupper
+AcousticSimulation.cpp.obj,AttenuateSse2,80,13,0,0,10,0,0
+AcousticSimulation.cpp.obj,TraceRayRangeSse2,292,626,0,0,261,23,0
+AcousticSimulationAVX2.cpp.obj,CheckReceiver8,34,49,0,0,12,4,0
+AcousticSimulationAVX2.cpp.obj,TraceRayRangeAvx2,1971,717,203,1601,1331,32,31
+BVH.cpp.obj,IntersectBVH4Core,909,136,0,0,242,0,0

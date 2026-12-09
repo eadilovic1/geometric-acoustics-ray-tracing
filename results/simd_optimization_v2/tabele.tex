@@ -1,0 +1,136 @@
+\begin{table}[htbp]
+\centering\small
+\caption{Prostorija sa 12 trouglova, trasiranje (medijane u ms)}
+\begin{tabular}{lrrrrr}
+\toprule
+Zrake & Serial & SSE2 & AVX2 & AVX2 paketi & $S_{\rm Serial}$ \\
+\midrule
+50000 & 716{,}79 & 435{,}29 & 264{,}70 & 141{,}15 & 5{,}08 \\
+100000 & 1282{,}53 & 865{,}95 & 485{,}43 & 248{,}60 & 5{,}16 \\
+250000 & 3308{,}94 & 2102{,}76 & 1246{,}91 & 683{,}02 & 4{,}84 \\
+500000 & 6098{,}35 & 4255{,}37 & 2520{,}91 & 1360{,}31 & 4{,}48 \\
+1000000 & 13551{,}64 & 8304{,}03 & 9325{,}79 & 2890{,}69 & 4{,}69 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{Prostorija sa 12 trouglova, zbir računskih faza (medijane u ms)}
+\begin{tabular}{lrrrrr}
+\toprule
+Zrake & Serial & SSE2 & AVX2 & AVX2 paketi & $S_{\rm Serial}$ \\
+\midrule
+50000 & 2103{,}86 & 1822{,}54 & 1622{,}13 & 1969{,}74 & 1{,}07 \\
+100000 & 2644{,}19 & 2317{,}30 & 1981{,}26 & 1664{,}79 & 1{,}59 \\
+250000 & 4754{,}65 & 3497{,}74 & 2614{,}41 & 2076{,}20 & 2{,}29 \\
+500000 & 7669{,}72 & 6057{,}24 & 4171{,}07 & 2864{,}10 & 2{,}68 \\
+1000000 & 15012{,}26 & 9664{,}18 & 11353{,}28 & 4265{,}68 & 3{,}52 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{Izolovani eksperimenti od 100.000 zraka}
+\begin{tabular}{lrr}
+\toprule
+Varijanta & ms & $S_{\rm BVH4}$ \\
+\midrule
+AVX2 BVH4 & 454{,}08 & 1{,}00 \\
+Direktni paketi & 260{,}97 & 1{,}74 \\
+Zajednički materijal & 469{,}94 & 0{,}97 \\
+Ravnine kutije & 114{,}03 & 3{,}98 \\
+Ravnine i zajednički materijal & 108{,}13 & 4{,}20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{Uticaj kompleksnosti na istih 50.000 zraka}
+\begin{tabular}{lrrrr}
+\toprule
+Scena i faza & Serial (ms) & SSE2 (ms) & AVX2 (ms) & $S_{\rm Serial}$ \\
+\midrule
+Shoebox, trace & 716{,}79 & 435{,}29 & 264{,}70 & 2{,}71 \\
+Shoebox, zbir & 2103{,}86 & 1822{,}54 & 1622{,}13 & 1{,}30 \\
+Podijeljeni zidovi, trace & 1491{,}86 & 1081{,}53 & 754{,}25 & 1{,}98 \\
+Podijeljeni zidovi, zbir & 3846{,}34 & 3178{,}83 & 2646{,}30 & 1{,}45 \\
+Neon City, trace & 329{,}40 & 283{,}24 & 289{,}80 & 1{,}14 \\
+Neon City, zbir & 821{,}86 & 835{,}80 & 813{,}01 & 1{,}01 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{OpenMP, 50.000 zraka. Ubrzanja koriste odgovarajuću OpenMP varijantu s jednom niti.}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Raspored, niti & Scalar ms & BVH4 ms & Paketi ms & $S_{\rm scalar}$ & $S_{\rm BVH4}$ & $S_{\rm paketi}$ & $E_{\rm paketi}$ (\%) \\
+\midrule
+static, 1 & 687{,}52 & 245{,}30 & 137{,}31 & 1{,}00 & 1{,}00 & 1{,}00 & 100{,}0 \\
+static, 2 & 364{,}60 & 147{,}70 & 98{,}95 & 1{,}89 & 1{,}66 & 1{,}39 & 69{,}4 \\
+static, 4 & 299{,}89 & 176{,}21 & 72{,}24 & 2{,}29 & 1{,}39 & 1{,}90 & 47{,}5 \\
+static, 8 & 270{,}78 & 106{,}31 & 79{,}09 & 2{,}54 & 2{,}31 & 1{,}74 & 21{,}7 \\
+dynamic, 1 & 645{,}91 & 246{,}35 & 171{,}16 & 1{,}00 & 1{,}00 & 1{,}00 & 100{,}0 \\
+dynamic, 2 & 436{,}30 & 148{,}04 & 102{,}37 & 1{,}48 & 1{,}66 & 1{,}67 & 83{,}6 \\
+dynamic, 4 & 295{,}72 & 130{,}54 & 78{,}92 & 2{,}18 & 1{,}89 & 2{,}17 & 54{,}2 \\
+dynamic, 8 & 231{,}53 & 104{,}65 & 85{,}47 & 2{,}79 & 2{,}35 & 2{,}00 & 25{,}0 \\
+guided, 1 & 699{,}45 & 295{,}17 & 126{,}73 & 1{,}00 & 1{,}00 & 1{,}00 & 100{,}0 \\
+guided, 2 & 329{,}62 & 155{,}82 & 90{,}64 & 2{,}12 & 1{,}89 & 1{,}40 & 69{,}9 \\
+guided, 4 & 271{,}03 & 117{,}03 & 72{,}71 & 2{,}58 & 2{,}52 & 1{,}74 & 43{,}6 \\
+guided, 8 & 222{,}67 & 113{,}65 & 74{,}58 & 3{,}14 & 2{,}60 & 1{,}70 & 21{,}2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{Završno poređenje na 250.000 zraka, 9 ponavljanja. OpenMP koristi guided i 8 niti osim reda static 4.}
+\begin{tabular}{lrr}
+\toprule
+Varijanta i faza & Medijana (ms) & $S_{\rm Serial}$ \\
+\midrule
+Serial, trace & 3601{,}68 & 1{,}00 \\
+SSE2, trace & 2193{,}17 & 1{,}64 \\
+AVX2 BVH4, trace & 1518{,}47 & 2{,}37 \\
+AVX2 paketi, trace & 729{,}62 & 4{,}94 \\
+Scalar + OpenMP, trace & 1167{,}67 & 3{,}08 \\
+AVX2 BVH4 + OpenMP, trace & 470{,}23 & 7{,}66 \\
+AVX2 paketi + OpenMP, trace & 261{,}43 & 13{,}78 \\
+AVX2 paketi + static 4, trace & 349{,}41 & 10{,}31 \\
+Serial, total & 5006{,}55 & 1{,}00 \\
+SSE2, total & 3603{,}00 & 1{,}39 \\
+AVX2 BVH4, total & 2991{,}16 & 1{,}67 \\
+AVX2 paketi, total & 2220{,}01 & 2{,}26 \\
+Scalar + OpenMP, total & 3593{,}52 & 1{,}39 \\
+AVX2 BVH4 + OpenMP, total & 2228{,}93 & 2{,}25 \\
+AVX2 paketi + OpenMP, total & 1742{,}98 & 2{,}87 \\
+AVX2 paketi + static 4, total & 2890{,}24 & 1{,}73 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{table}[htbp]
+\centering\small
+\caption{Izolovani kerneli, medijana sedam ponavljanja}
+\begin{tabular}{lr}
+\toprule
+Kernel & ns po korisnom elementu \\
+\midrule
+std\_exp & 8{,}383 \\
+Exp4 & 1{,}814 \\
+Exp8 & 0{,}613 \\
+std\_exp (SSE2 build) & 4{,}417 \\
+Exp4 (SSE2 build) & 1{,}335 \\
+triangle\_scalar & 27{,}341 \\
+triangle\_four\_triangles & 8{,}812 \\
+triangle\_eight\_rays & 4{,}626 \\
+triangle\_eight\_triangles & 4{,}263 \\
+aabb\_scalar & 3{,}648 \\
+aabb\_four\_boxes & 2{,}542 \\
+aabb\_eight\_rays & 2{,}087 \\
+aabb\_eight\_boxes & 2{,}457 \\
+normalize\_scalar & 4{,}071 \\
+normalize\_eight\_rays & 2{,}509 \\
+receiver\_scalar & 6{,}094 \\
+receiver\_eight\_rays & 1{,}064 \\
+\bottomrule
+\end{tabular}
+\end{table}
