@@ -27,10 +27,7 @@ bool g_cudaOptimized = false;
 void SetValidationBackend(acoustics::Settings& settings, acoustics::ExecutionBackend backend) {
     settings.backend = backend;
     if (backend == acoustics::ExecutionBackend::Cuda && g_cudaOptimized) {
-        settings.cudaCacheScene = true;
-        settings.cudaReuseBuffers = true;
-        settings.cudaTrimOutput = true;
-        settings.cudaTraversal = acoustics::CudaTraversal::Auto;
+        settings.UseOptimizedCuda();
     }
 }
 
@@ -600,12 +597,11 @@ bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
         // Compare the two GPU configurations independently of CPU path drift.
         auto compareSettings = referenceSettings;
         compareSettings.backend = acoustics::ExecutionBackend::Cuda;
-        compareSettings.cudaBlockSize = 256;
         if (!g_cudaOptimized) {
-            compareSettings.cudaCacheScene = compareSettings.cudaReuseBuffers = compareSettings.cudaTrimOutput = true;
-            compareSettings.cudaTraversal = acoustics::CudaTraversal::Auto;
-            comparison.Run({source}, listener, repeated, compareSettings);
+            compareSettings.UseOptimizedCuda();
         }
+        compareSettings.cudaBlockSize = 256;
+        if (!g_cudaOptimized) comparison.Run({source}, listener, repeated, compareSettings);
         const auto repeat = comparison.Run({source}, listener, repeated, compareSettings);
         std::cout << "Neon matched Serial/CUDA surface hits " << cpu.surfaceHits << '/' << stats.surfaceHits
                   << ", ear hits " << cpu.earHits << '/' << stats.earHits << '\n';

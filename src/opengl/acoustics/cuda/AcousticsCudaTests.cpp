@@ -571,6 +571,23 @@ void TestOptimizations() {
     const auto cacheOnly = check(false);
     Require(!cacheOnly.uploadedGeometry && !cacheOnly.uploadedMaterials && cacheOnly.runAllocations > 0,
             "Scene caching is independent of buffer reuse");
+
+    settings.UseOptimizedCuda();
+    Require(settings.cudaBlockSize == 128 && settings.cudaDirectTriangleLimit == 48 &&
+            settings.cudaCacheScene && settings.cudaReuseBuffers && settings.cudaTrimOutput &&
+            settings.cudaTraversal == acoustics::CudaTraversal::Auto, "Final CUDA preset");
+    const auto buildThresholdScene = [&](unsigned count) {
+        AcousticSceneGeometry geometry;
+        for (unsigned i = 0; i < count; ++i) {
+            const float y = 10.0f + static_cast<float>(i);
+            geometry.AddTriangle({2, y, 0}, {2, y + 0.5f, 0}, {2, y, 1}, wall);
+        }
+        bvh.Build(geometry);
+    };
+    buildThresholdScene(48);
+    Require(check(false).usedDirect, "Optimized CUDA uses direct traversal at 48 triangles");
+    buildThresholdScene(49);
+    Require(!check(false).usedDirect, "Optimized CUDA uses BVH traversal above 48 triangles");
 }
 
 } // namespace

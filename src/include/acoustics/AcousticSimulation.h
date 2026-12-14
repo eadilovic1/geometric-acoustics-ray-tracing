@@ -240,6 +240,17 @@ bool enableDirectSound = false;
     bool cudaReuseBuffers = false;
     bool cudaTrimOutput = false;
 
+    static constexpr uint32_t OptimizedCudaBlockSize = 128;
+    static constexpr uint32_t OptimizedCudaDirectTriangleLimit = 48;
+
+    /// Apply the measured CUDA preset without changing the selected backend.
+    void UseOptimizedCuda() noexcept {
+        cudaBlockSize = OptimizedCudaBlockSize;
+        cudaDirectTriangleLimit = OptimizedCudaDirectTriangleLimit;
+        cudaTraversal = CudaTraversal::Auto;
+        cudaCacheScene = cudaReuseBuffers = cudaTrimOutput = true;
+    }
+
     /// Worker count for enableOpenMP. 0 uses omp_get_max_threads().
     int numThreads = 0;
 

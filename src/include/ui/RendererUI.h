@@ -149,9 +149,18 @@ acoustics::Settings m_acousticSettings = [] {
     bool m_acousticFollowCamera = true;
     std::optional<acoustics::MonoAudio> m_acousticLoadedDry;
 
-    const Scene *m_bvhCachedScene = nullptr;
+    struct AcousticMeshInput {
+        uint64_t geometryId;
+        uint32_t subMeshIndex;
+        uint32_t materialId;
+        glm::mat4 modelMatrix;
+
+        bool operator==(const AcousticMeshInput&) const = default;
+    };
+    std::vector<AcousticMeshInput> m_cachedAcousticInputs;
     std::unique_ptr<AcousticSceneGeometry> m_cachedAcousticGeometry;
     std::unique_ptr<BVH> m_cachedAcousticBvh;
+    std::unique_ptr<acoustics::Simulator> m_acousticSimulator;
 
     // ── Draw helpers ──────────────────────────────────────────────────────────
     void DrawTopbar(int fbWidth,
@@ -202,7 +211,7 @@ acoustics::Settings m_acousticSettings = [] {
     void ResetAcousticAudio();
     void PlayAcousticResponse(const acoustics::MonoAudio &dry);
 
-    void ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, bool updateAudio = false);
+    bool ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame);
     bool EnsureDryAudioLoaded();
 
     void DrawHelpWindow(int fbWidth, int fbHeight);

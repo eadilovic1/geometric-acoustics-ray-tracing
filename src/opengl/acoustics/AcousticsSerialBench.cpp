@@ -71,9 +71,10 @@ struct Options {
     bool matchedEmission = false;
     bool directOnly = false;
     bool directSound = false;
-    uint32_t cudaBlockSize = 128;
-    uint32_t cudaDirectLimit = 12;
-    std::string cudaTraversal = "bvh";
+    std::optional<uint32_t> cudaBlockSize;
+    std::optional<uint32_t> cudaDirectLimit;
+    std::optional<acoustics::CudaTraversal> cudaTraversal;
+    bool cudaOptimized = false;
     bool cudaCacheScene = false;
     bool cudaReuseBuffers = false;
     bool cudaTrimOutput = false;
@@ -133,9 +134,10 @@ void PrintUsage() {
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
         << "  --variant V    backend variant: serial (default), sse2, avx2, auto, cuda, all\n"
+        << "  --cuda-preset reference|optimized (default reference)\n"
         << "  --cuda-block N    CUDA threads per block (default 128)\n"
         << "  --cuda-scene-cache --cuda-reuse-buffers --cuda-trim-output\n"
-        << "  --cuda-traversal bvh|direct|auto --cuda-direct-limit N (auto default 12)\n"
+        << "  --cuda-traversal bvh|direct|auto --cuda-direct-limit N (reference 12, optimized 48)\n"
         << "  --cuda-run cold|warm (default warm, cold clears resident resources per sample)\n"
         << "  --direct-sound    enable deterministic Omni direct sound\n"
         << "  --seed N --matched-rng   configure seed or match SIMD bounce draws in Serial\n"
@@ -283,6 +285,17 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
             options.directSound = true;
             continue;
         }
+        if (arg == "--cuda-preset") {
+            const char* value = requireValue("--cuda-preset");
+            if (!value) return false;
+            const std::string_view preset = value;
+            if (preset != "reference" && preset != "optimized") {
+                error = "--cuda-preset expects reference or optimized";
+                return false;
+            }
+            options.cudaOptimized = preset == "optimized";
+            continue;
+        }
         if (arg == "--cuda-scene-cache") {
             options.cudaCacheScene = true;
             continue;
@@ -298,8 +311,11 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
         if (arg == "--cuda-traversal") {
             const char* value = requireValue("--cuda-traversal");
             if (!value) return false;
-            options.cudaTraversal = value;
-            if (options.cudaTraversal != "bvh" && options.cudaTraversal != "direct" && options.cudaTraversal != "auto") {
+            const std::string_view traversal = value;
+            if (traversal == "bvh") options.cudaTraversal = acoustics::CudaTraversal::Bvh;
+            else if (traversal == "direct") options.cudaTraversal = acoustics::CudaTraversal::Direct;
+            else if (traversal == "auto") options.cudaTraversal = acoustics::CudaTraversal::Auto;
+            else {
                 error = "--cuda-traversal expects bvh, direct or auto";
                 return false;
             }
@@ -307,11 +323,12 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
         }
         if (arg == "--cuda-direct-limit") {
             const char* value = requireValue("--cuda-direct-limit");
-            if (!value || (std::string_view(value) != "0" && !ParseUint(value, options.cudaDirectLimit))) {
+            uint32_t limit = 0;
+            if (!value || (std::string_view(value) != "0" && !ParseUint(value, limit))) {
                 error = "--cuda-direct-limit expects a non-negative integer";
                 return false;
             }
-            if (std::string_view(value) == "0") options.cudaDirectLimit = 0;
+            options.cudaDirectLimit = limit;
             continue;
         }
         if (arg == "--cuda-run") {
@@ -327,10 +344,12 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
         }
         if (arg == "--cuda-block") {
             const char* value = requireValue("--cuda-block");
-            if (!value || !ParseUint(value, options.cudaBlockSize) || options.cudaBlockSize > 1024) {
+            uint32_t blockSize = 0;
+            if (!value || !ParseUint(value, blockSize) || blockSize > 1024) {
                 error = "--cuda-block expects a thread count from 1 to 1024";
                 return false;
             }
+            options.cudaBlockSize = blockSize;
             continue;
         }
         if (arg == "--direct-only") {
@@ -503,13 +522,15 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     settings.maxDuration = options.neon ? 0.3f : kDurationSec;
     settings.randomSeed = g_seed;
     settings.backend = variant.backend;
-    settings.cudaBlockSize = options.cudaBlockSize;
-    settings.cudaDirectTriangleLimit = options.cudaDirectLimit;
-    settings.cudaCacheScene = options.cudaCacheScene;
-    settings.cudaReuseBuffers = options.cudaReuseBuffers;
-    settings.cudaTrimOutput = options.cudaTrimOutput;
-    if (options.cudaTraversal == "direct") settings.cudaTraversal = acoustics::CudaTraversal::Direct;
-    if (options.cudaTraversal == "auto") settings.cudaTraversal = acoustics::CudaTraversal::Auto;
+    if (variant.backend == acoustics::ExecutionBackend::Cuda) {
+        if (options.cudaOptimized) settings.UseOptimizedCuda();
+        settings.cudaBlockSize = options.cudaBlockSize.value_or(settings.cudaBlockSize);
+        settings.cudaDirectTriangleLimit = options.cudaDirectLimit.value_or(settings.cudaDirectTriangleLimit);
+        settings.cudaTraversal = options.cudaTraversal.value_or(settings.cudaTraversal);
+        settings.cudaCacheScene |= options.cudaCacheScene;
+        settings.cudaReuseBuffers |= options.cudaReuseBuffers;
+        settings.cudaTrimOutput |= options.cudaTrimOutput;
+    }
     settings.enableDirectSound = options.directSound;
     settings.enableSmallScenePacketGeometry = options.packetGeometry;
     settings.directPacketTriangleLimit = options.directLimit;
@@ -720,6 +741,15 @@ void PrintRow(const Row& row) {
     std::cout << "\n";
 }
 
+const char* CudaTraversalName(acoustics::CudaTraversal traversal) {
+    switch (traversal) {
+        case acoustics::CudaTraversal::Bvh: return "bvh";
+        case acoustics::CudaTraversal::Direct: return "direct";
+        case acoustics::CudaTraversal::Auto: return "auto";
+    }
+    return "unknown";
+}
+
 class CsvWriter {
 public:
     explicit CsvWriter(const std::optional<std::filesystem::path>& path) {
@@ -788,7 +818,7 @@ public:
               << settings.cudaBlockSize << ',' << settings.maxBounces << ',' << settings.maxDuration << ','
               << settings.enableDirectSound << ',' << (options.cudaCold ? "cold" : "warm") << ','
               << settings.cudaCacheScene << ',' << settings.cudaReuseBuffers << ',' << settings.cudaTrimOutput
-              << ',' << options.cudaTraversal << ',' << (gpu.usedDirect ? "direct" : "bvh") << ','
+              << ',' << CudaTraversalName(settings.cudaTraversal) << ',' << (gpu.usedDirect ? "direct" : "bvh") << ','
               << settings.cudaDirectTriangleLimit << ',' << gpu.uploadedGeometry << ',' << gpu.uploadedMaterials
               << ',' << gpu.runAllocations << ',' << gpu.h2dBytes << ',' << gpu.d2hBytes
               << ',' << gpu.kernelLaunches << ',' << gpu.preparationMs << ','
