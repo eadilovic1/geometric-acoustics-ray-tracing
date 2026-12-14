@@ -22,6 +22,18 @@
 
 namespace {
 
+bool g_cudaOptimized = false;
+
+void SetValidationBackend(acoustics::Settings& settings, acoustics::ExecutionBackend backend) {
+    settings.backend = backend;
+    if (backend == acoustics::ExecutionBackend::Cuda && g_cudaOptimized) {
+        settings.cudaCacheScene = true;
+        settings.cudaReuseBuffers = true;
+        settings.cudaTrimOutput = true;
+        settings.cudaTraversal = acoustics::CudaTraversal::Auto;
+    }
+}
+
 constexpr glm::vec3 kShoeboxDimensions{10.0f, 3.0f, 8.0f};
 constexpr glm::vec3 kShoeboxCenter{0.0f, 1.5f, 0.0f};
 constexpr glm::vec3 kListenerPosition{0.0f, 1.5f, 0.5f};
@@ -103,7 +115,7 @@ bool TestShoeboxReverberation(acoustics::ExecutionBackend backend) {
     const std::vector sources{source};
     acoustics::Settings settings;
     settings.airAbsorption = OctaveBands::Zero(); // The references model surface losses only.
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     const auto low = MeasureReverberation(simulator, sources, listener, settings, lowRayCount, kBand1kHz);
     const auto high = MeasureReverberation(simulator, sources, listener, settings, highRayCount, kBand1kHz);
@@ -146,7 +158,7 @@ bool TestDeterministicDirectSound(acoustics::ExecutionBackend backend) {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     Echogram echogram(settings.maxDuration);
 
@@ -235,7 +247,7 @@ bool TestDirectSoundFinalValidation(acoustics::ExecutionBackend backend) {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     Echogram direct(settings.maxDuration);
     simulator.Run({source}, listener, direct, settings);
@@ -468,7 +480,7 @@ bool TestDirectSound(acoustics::ExecutionBackend backend) {
     settings.maxDuration = 0.05f;
     settings.maxBounces = 0;
     settings.airAbsorption = OctaveBands::Zero();
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     const bool frontal = TestFrontalSource(simulator, listener, settings);
     const bool lateral = TestLateralSources(simulator, listener, settings);
@@ -557,7 +569,7 @@ bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
     source.position = listener.headCenter + glm::vec3(0.0f, 0.0f, 0.5f);
     acoustics::Settings settings;
     settings.maxDuration = 0.3f;
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
     acoustics::Echogram echogram(settings.maxDuration);
     const auto stats = simulator.Run({source}, listener, echogram, settings);
     const auto hasValidEnergy = [](const std::vector<OctaveBands>& bins) {
@@ -577,18 +589,31 @@ bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
         "9.6 Complex trace produces finite energy in both ears");
     if (cudaExecution && simulation && backend == acoustics::ExecutionBackend::Cuda) {
         auto referenceSettings = settings;
+        referenceSettings.cudaCacheScene = referenceSettings.cudaReuseBuffers = referenceSettings.cudaTrimOutput = false;
+        referenceSettings.cudaTraversal = acoustics::CudaTraversal::Bvh;
         referenceSettings.backend = acoustics::ExecutionBackend::Serial;
         referenceSettings.matchSimdRandomDraws = true;
         referenceSettings.matchSimdOmniEmission = true;
         acoustics::Echogram reference(settings.maxDuration), repeated(settings.maxDuration);
         const auto cpu = simulator.Run({source}, listener, reference, referenceSettings);
-        settings.cudaBlockSize = 256;
-        const auto repeat = simulator.Run({source}, listener, repeated, settings);
+        const acoustics::Simulator comparison(bvh, AcousticMaterialLibrary::Instance());
+        // Compare the two GPU configurations independently of CPU path drift.
+        auto compareSettings = referenceSettings;
+        compareSettings.backend = acoustics::ExecutionBackend::Cuda;
+        compareSettings.cudaBlockSize = 256;
+        if (!g_cudaOptimized) {
+            compareSettings.cudaCacheScene = compareSettings.cudaReuseBuffers = compareSettings.cudaTrimOutput = true;
+            compareSettings.cudaTraversal = acoustics::CudaTraversal::Auto;
+            comparison.Run({source}, listener, repeated, compareSettings);
+        }
+        const auto repeat = comparison.Run({source}, listener, repeated, compareSettings);
         std::cout << "Neon matched Serial/CUDA surface hits " << cpu.surfaceHits << '/' << stats.surfaceHits
                   << ", ear hits " << cpu.earHits << '/' << stats.earHits << '\n';
-        bool stable = simulator.LastCudaTimings().kernelLaunches == 1 &&
+        bool stable = comparison.LastCudaTimings().kernelLaunches == 1 &&
+            !comparison.LastCudaTimings().usedDirect &&
             repeat.emitted == stats.emitted && repeat.surfaceHits == stats.surfaceHits &&
-            repeat.leftEarHits == stats.leftEarHits && repeat.rightEarHits == stats.rightEarHits &&
+            repeat.earHits == stats.earHits && repeat.leftEarHits == stats.leftEarHits &&
+            repeat.rightEarHits == stats.rightEarHits &&
             repeat.segments == stats.segments && repeat.headOcclusions == stats.headOcclusions &&
             repeat.escaped == stats.escaped && repeat.russianRouletteKills == stats.russianRouletteKills;
         for (const bool isLeft : {true, false}) {
@@ -604,7 +629,7 @@ bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
                 stable &= std::abs(repeatEnergy - gpuEnergy) <= 1e-9 + 1e-5 * gpuEnergy;
             }
         }
-        return intersections && Report(stable, "Neon CUDA trace repeatable across block sizes");
+        return intersections && Report(stable, "Neon reference and optimized BVH traces agree across block sizes");
     }
     return cudaExecution && intersections && simulation;
 }
@@ -872,7 +897,7 @@ bool TestSingleBounceAbsorption(acoustics::ExecutionBackend backend) {
     settings.raysPerSource = 200'000;
     settings.airAbsorption = OctaveBands::Zero();
     settings.randomSeed = 42;
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     const auto hardEcho = Trace(hardSim, listener, 2.0f, settings, 1.0f);
     const auto halfEcho = Trace(halfSim, listener, 2.0f, settings, 1.0f);
@@ -1010,7 +1035,7 @@ bool TestLoudness(acoustics::ExecutionBackend backend) {
     sceneSettings.maxBounces = 50;
     sceneSettings.maxDuration = 2.0f;
     sceneSettings.randomSeed = 42;
-    sceneSettings.backend = backend;
+    SetValidationBackend(sceneSettings, backend);
     sceneSettings.SetAirConditions({});
     std::cout << "\nBaseline before the playback change, shoebox Uniform02, power 3, "
               << "50000 rays, seed 42, head shadow, air 20 C / 50 %\n";
@@ -1038,7 +1063,7 @@ bool TestLoudness(acoustics::ExecutionBackend backend) {
     directSettings.raysPerSource = 4'000'000;
     directSettings.airAbsorption = OctaveBands::Zero();
     directSettings.randomSeed = 42;
-    directSettings.backend = backend;
+    SetValidationBackend(directSettings, backend);
     acoustics::TraceStats nearDirectStats;
     acoustics::TraceStats farDirectStats;
     const auto nearDirect = Trace(simulator, listener, 2.0f, directSettings, 1.0f, &nearDirectStats);
@@ -1052,7 +1077,7 @@ bool TestLoudness(acoustics::ExecutionBackend backend) {
     roomSettings.maxDuration = 2.0f;
     roomSettings.airAbsorption = OctaveBands::Zero();
     roomSettings.randomSeed = 42;
-    roomSettings.backend = backend;
+    SetValidationBackend(roomSettings, backend);
     const auto nearRoom = Trace(simulator, listener, 2.0f, roomSettings, 1.0f);
     const auto farRoom = Trace(simulator, listener, 4.0f, roomSettings, 1.0f);
     const bool reverberant = TestReverberantDistance(listener, nearRoom, farRoom, roomSettings);
@@ -1079,7 +1104,7 @@ bool TestDirectSoundObstacle(acoustics::ExecutionBackend backend) {
     settings.maxBounces = 0;
     settings.maxDuration = 0.1f;
     settings.airAbsorption = OctaveBands::Zero();
-    settings.backend = backend;
+    SetValidationBackend(settings, backend);
 
     // Slucaj 1: nema prepreke.
     AcousticSceneGeometry emptyScene;
@@ -1274,7 +1299,7 @@ int main(int argc, char** argv) {
                 return static_cast<char>(std::tolower(c));
             });
         } else {
-            std::cerr << "Usage: AcousticsValidationTests [--backend serial|sse2|avx2|auto|cuda|all]\n";
+            std::cerr << "Usage: AcousticsValidationTests [--backend serial|sse2|avx2|auto|cuda|cuda-optimized|all]\n";
             return 2;
         }
     }
@@ -1294,9 +1319,10 @@ int main(int argc, char** argv) {
     } else if (backendArg == "avx2") {
         const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
         allPassed &= RunValidationSuite(resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "AVX2" : "SSE2");
-    } else if (backendArg == "cuda") {
+    } else if (backendArg == "cuda" || backendArg == "cuda-optimized") {
+        g_cudaOptimized = backendArg == "cuda-optimized";
         try {
-            allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Cuda, "CUDA device trace");
+            allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Cuda, g_cudaOptimized ? "CUDA optimized device trace" : "CUDA reference device trace");
         } catch (const std::exception& error) {
             std::cerr << "CUDA validation failed: " << error.what() << '\n';
             return 1;

@@ -45,6 +45,7 @@ struct GeometryView {
     const Triangle* triangles;
     const Surface* surfaces;
     uint32_t nodeCount;
+    uint32_t triangleCount;
 };
 
 struct Material {
@@ -109,12 +110,17 @@ struct DebugSegment {
     uint32_t sourceIndex, rayIndex, bounceCount, valid;
 };
 
+struct BinRange {
+    uint32_t begin, end; // Half-open interval. begin >= end denotes an empty interval.
+};
+
 struct OutputView {
     float* energy; // [ear][band][bin]
     Stats* stats;
     DebugSegment* debugSegments;
     uint32_t debugCapacity;
     uint32_t* traversalError;
+    BinRange* ranges;
 };
 
 struct UploadView {

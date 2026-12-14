@@ -3,12 +3,14 @@
 #include "CudaBuffer.h"
 #include "CudaTypes.h"
 
+#include <memory>
 #include <vector>
 
 class AcousticMaterialLibrary;
 class BVH;
 
 namespace acoustics {
+struct CudaTraceTimings;
 struct Echogram;
 struct Receiver;
 struct Settings;
@@ -16,47 +18,75 @@ struct Source;
 
 namespace cuda {
 
-/// Select a usable device or throw an error. There is no CPU execution path here.
 void SelectDevice(int deviceIndex);
 
-/// Owns an immutable snapshot. Build a new snapshot when geometry or materials change.
-/// Views remain valid for the lifetime of the owner, on the selected CUDA device.
-class DeviceScene {
+class DeviceGeometry {
 public:
-    DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials, double* h2dMs = nullptr);
-    [[nodiscard]] SceneView View() const noexcept;
+    explicit DeviceGeometry(const BVH& bvh, CudaTraceTimings* timings);
+    [[nodiscard]] GeometryView View() const noexcept;
 
 private:
     DeviceBuffer<Node> nodes_;
     DeviceBuffer<Triangle> triangles_;
     DeviceBuffer<Surface> surfaces_;
-    DeviceBuffer<Material> materials_;
     uint32_t nodeCount_;
-    uint32_t materialCount_;
+    uint32_t triangleCount_;
 };
 
-/// Per-run inputs and output buffers. The scene must outlive all uses of View().
-class DeviceRun {
+class DeviceMaterials {
 public:
-    DeviceRun(const std::vector<Source>& sources, const Receiver& receiver,
-              const Settings& settings, const Echogram& echogram, uint32_t debugCapacity = 0,
-              double* h2dMs = nullptr);
-
-    [[nodiscard]] UploadView View(const DeviceScene& scene) const noexcept;
-    /// Clears on the default stream. Synchronize with any work on other streams first.
-    void ClearOutputs();
-    void Download(float* energy, Stats& stats, DebugSegment* debug, uint32_t& traversalError) const;
+    explicit DeviceMaterials(const AcousticMaterialLibrary& materials, CudaTraceTimings* timings);
+    [[nodiscard]] const Material* Data() const noexcept { return materials_.Data(); }
+    [[nodiscard]] uint32_t Count() const noexcept { return count_; }
 
 private:
-    Parameters parameters_;
-    Listener listener_;
-    uint32_t emitterCount_;
-    uint32_t debugCapacity_;
-    DeviceBuffer<Emitter> emitters_;
-    DeviceBuffer<float> energy_;
-    DeviceBuffer<Stats> stats_;
-    DeviceBuffer<DebugSegment> debug_;
-    DeviceBuffer<uint32_t> traversalError_;
+    DeviceBuffer<Material> materials_;
+    uint32_t count_;
+};
+
+class DeviceScene {
+public:
+    DeviceScene() = default;
+    DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials);
+    /// Replace only the device snapshot whose CPU owner or revision changed.
+    void Update(const BVH& bvh, const AcousticMaterialLibrary& materials, CudaTraceTimings* timings);
+    [[nodiscard]] SceneView View() const noexcept;
+
+private:
+    std::unique_ptr<DeviceGeometry> geometry_;
+    std::unique_ptr<DeviceMaterials> materials_;
+    const BVH* geometryOwner_ = nullptr;
+    const AcousticMaterialLibrary* materialOwner_ = nullptr;
+    uint64_t geometryRevision_ = 0;
+    uint64_t materialRevision_ = 0;
+};
+
+/// Owns the per-run buffers, including their retained capacities.
+class DeviceRun {
+public:
+    DeviceRun() = default;
+    DeviceRun(const std::vector<Source>& sources, const Receiver& receiver,
+              const Settings& settings, const Echogram& echogram, uint32_t debugCapacity = 0);
+
+    void Prepare(const std::vector<Source>& sources, const Receiver& receiver,
+                 const Settings& settings, const Echogram& echogram, uint32_t debugCapacity,
+                 CudaTraceTimings* timings);
+    [[nodiscard]] UploadView View(const DeviceScene& scene) const noexcept;
+    void ClearOutputs();
+    void Download(float* energy, Stats& stats, DebugSegment* debug, uint32_t& traversalError,
+                  BinRange (&ranges)[2], uint64_t& bytes) const;
+
+private:
+    Parameters parameters_{};
+    Listener listener_{};
+    uint32_t emitterCount_ = 0;
+    uint32_t debugCapacity_ = 0;
+    DeviceBuffer<Emitter> emitters_{0};
+    DeviceBuffer<float> energy_{0};
+    DeviceBuffer<Stats> stats_{0};
+    DeviceBuffer<DebugSegment> debug_{0};
+    DeviceBuffer<uint32_t> traversalError_{0};
+    DeviceBuffer<BinRange> ranges_{0};
 };
 
 } // namespace cuda

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "acoustics/ContentRevision.h"
+
 #include "acoustics/SimdMath.h"
 
 #include <algorithm>
@@ -208,10 +210,12 @@ public:
     [[nodiscard]] const std::vector<AcousticMaterial>& GetAllMaterials() const { return m_materials; }
 
     /// Total count of registered materials.
+    [[nodiscard]] uint64_t Revision() const noexcept { return revision_.Value(); }
     [[nodiscard]] size_t Count() const { return m_materials.size(); }
 
 private:
     void RegisterDefaultPresets();
+    acoustics::ContentRevision revision_;
     std::vector<AcousticMaterial> m_materials;
 };
 

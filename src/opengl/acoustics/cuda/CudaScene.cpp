@@ -13,11 +13,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-void RecordUpload(Clock::time_point start, double* milliseconds) {
-    if (milliseconds) {
-        CheckCuda(cudaStreamSynchronize(nullptr), "CUDA acoustic H2D transfer");
-        *milliseconds += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    }
+void RecordTime(Clock::time_point start, CudaTraceTimings& timings) {
+    timings.h2dMs += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
 uint32_t Count32(std::size_t count) {
@@ -104,13 +101,12 @@ void SelectDevice(int deviceIndex) {
     CheckCuda(cudaSetDevice(deviceIndex), "cudaSetDevice");
 }
 
-DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials, double* h2dMs)
+DeviceGeometry::DeviceGeometry(const BVH& bvh, CudaTraceTimings* timings)
     : nodes_(Count32(bvh.GetNodeCount())),
       triangles_(Count32(bvh.GetTriangleCount())),
       surfaces_(bvh.GetTriangleCount()),
-      materials_(static_cast<std::size_t>(Count32(materials.Count())) + 1),
       nodeCount_(Count32(bvh.GetNodeCount())),
-      materialCount_(Count32(materials.Count())) {
+      triangleCount_(Count32(bvh.GetTriangleCount())) {
     if (bvh.GetMaxDepth() > TraversalStackCapacity) {
         throw std::length_error("CPU BVH exceeds CUDA traversal stack capacity");
     }
@@ -133,37 +129,85 @@ DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& material
         surfaces.push_back({PackVector(triangle.normal), triangle.materialId});
     }
 
-    std::vector<Material> packedMaterials;
-    packedMaterials.reserve(static_cast<std::size_t>(materialCount_) + 1);
-    for (const auto& material : materials.GetAllMaterials()) {
-        packedMaterials.push_back(PackMaterial(material));
-    }
-    packedMaterials.push_back(PackMaterial(materials.GetMaterial(materialCount_)));
-
     const auto uploadStart = Clock::now();
     nodes_.Upload(nodes.data());
     triangles_.Upload(triangles.data());
     surfaces_.Upload(surfaces.data());
+    if (timings) {
+        RecordTime(uploadStart, *timings);
+        timings->h2dBytes += nodes.size() * sizeof(Node) + triangles.size() * sizeof(Triangle)
+            + surfaces.size() * sizeof(Surface);
+        timings->uploadedGeometry = true;
+    }
+}
+
+GeometryView DeviceGeometry::View() const noexcept {
+    return {nodes_.Data(), triangles_.Data(), surfaces_.Data(), nodeCount_, triangleCount_};
+}
+
+DeviceMaterials::DeviceMaterials(const AcousticMaterialLibrary& materials, CudaTraceTimings* timings)
+    : materials_(static_cast<std::size_t>(Count32(materials.Count())) + 1),
+      count_(Count32(materials.Count())) {
+    std::vector<Material> packedMaterials;
+    packedMaterials.reserve(static_cast<std::size_t>(count_) + 1);
+    for (const auto& material : materials.GetAllMaterials()) {
+        packedMaterials.push_back(PackMaterial(material));
+    }
+    packedMaterials.push_back(PackMaterial(materials.GetMaterial(count_)));
+    const auto uploadStart = Clock::now();
     materials_.Upload(packedMaterials.data());
-    RecordUpload(uploadStart, h2dMs);
+    if (timings) {
+        RecordTime(uploadStart, *timings);
+        timings->h2dBytes += packedMaterials.size() * sizeof(Material);
+        timings->uploadedMaterials = true;
+    }
+}
+
+DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials) {
+    Update(bvh, materials, nullptr);
+}
+
+void DeviceScene::Update(const BVH& bvh, const AcousticMaterialLibrary& materials, CudaTraceTimings* timings) {
+    if (geometryOwner_ != &bvh || geometryRevision_ != bvh.Revision()) {
+        geometry_ = std::make_unique<DeviceGeometry>(bvh, timings);
+        geometryOwner_ = &bvh;
+        geometryRevision_ = bvh.Revision();
+    }
+    if (materialOwner_ != &materials || materialRevision_ != materials.Revision()) {
+        materials_ = std::make_unique<DeviceMaterials>(materials, timings);
+        materialOwner_ = &materials;
+        materialRevision_ = materials.Revision();
+    }
+    if (timings && (timings->uploadedGeometry || timings->uploadedMaterials)) {
+        const auto waitStart = Clock::now();
+        CheckCuda(cudaStreamSynchronize(nullptr), "CUDA acoustic scene H2D transfer");
+        RecordTime(waitStart, *timings);
+    }
 }
 
 SceneView DeviceScene::View() const noexcept {
-    return {{nodes_.Data(), triangles_.Data(), surfaces_.Data(), nodeCount_},
-            materials_.Data(), materialCount_};
+    return {geometry_->View(), materials_->Data(), materials_->Count()};
 }
 
 DeviceRun::DeviceRun(const std::vector<Source>& sources, const Receiver& receiver,
-                     const Settings& settings, const Echogram& echogram, uint32_t debugCapacity, double* h2dMs)
-    : parameters_(PackParameters(settings, echogram)),
-      listener_(PackListener(receiver, settings)),
-      emitterCount_(Count32(sources.size())),
-      debugCapacity_(debugCapacity),
-      emitters_(emitterCount_),
-      energy_(EnergyCount(parameters_.binCount)),
-      stats_(1),
-      debug_(debugCapacity_),
-      traversalError_(1) {
+                     const Settings& settings, const Echogram& echogram, uint32_t debugCapacity) {
+    Prepare(sources, receiver, settings, echogram, debugCapacity, nullptr);
+}
+
+void DeviceRun::Prepare(const std::vector<Source>& sources, const Receiver& receiver,
+                        const Settings& settings, const Echogram& echogram, uint32_t debugCapacity,
+                        CudaTraceTimings* timings) {
+    parameters_ = PackParameters(settings, echogram);
+    listener_ = PackListener(receiver, settings);
+    emitterCount_ = Count32(sources.size());
+    debugCapacity_ = debugCapacity;
+    uint32_t allocations = emitters_.Resize(emitterCount_);
+    allocations += energy_.Resize(EnergyCount(parameters_.binCount));
+    allocations += stats_.Resize(1);
+    allocations += debug_.Resize(debugCapacity_);
+    allocations += traversalError_.Resize(1);
+    allocations += ranges_.Resize(settings.cudaTrimOutput ? 2 : 0);
+    if (timings) timings->runAllocations = allocations;
     std::vector<Emitter> emitters;
     emitters.reserve(emitterCount_);
     for (uint32_t index = 0; index < emitterCount_; ++index) {
@@ -178,13 +222,17 @@ DeviceRun::DeviceRun(const std::vector<Source>& sources, const Receiver& receive
 
     const auto uploadStart = Clock::now();
     emitters_.Upload(emitters.data());
-    RecordUpload(uploadStart, h2dMs);
+    if (timings) {
+        CheckCuda(cudaStreamSynchronize(nullptr), "CUDA acoustic emitter H2D transfer");
+        RecordTime(uploadStart, *timings);
+        timings->h2dBytes += emitters.size() * sizeof(Emitter);
+    }
     ClearOutputs();
 }
 
 UploadView DeviceRun::View(const DeviceScene& scene) const noexcept {
     return {scene.View(), emitters_.Data(), emitterCount_, listener_, parameters_,
-            {energy_.Data(), stats_.Data(), debug_.Data(), debugCapacity_, traversalError_.Data()}};
+            {energy_.Data(), stats_.Data(), debug_.Data(), debugCapacity_, traversalError_.Data(), ranges_.Size() ? ranges_.Data() : nullptr}};
 }
 
 void DeviceRun::ClearOutputs() {
@@ -192,13 +240,40 @@ void DeviceRun::ClearOutputs() {
     stats_.Clear();
     debug_.Clear();
     traversalError_.Clear();
+    ranges_.Clear();
+    if (ranges_.Size()) {
+        CheckCuda(cudaMemset2D(ranges_.Data(), sizeof(BinRange), 0xff, sizeof(uint32_t), 2),
+                  "CUDA clear output range starts");
+    }
 }
 
-void DeviceRun::Download(float* energy, Stats& stats, DebugSegment* debug, uint32_t& traversalError) const {
+void DeviceRun::Download(float* energy, Stats& stats, DebugSegment* debug, uint32_t& traversalError,
+                         BinRange (&ranges)[2], uint64_t& bytes) const {
     traversalError_.Download(&traversalError);
     stats_.Download(&stats);
-    energy_.Download(energy);
     debug_.Download(debug);
+    bytes += sizeof(traversalError) + sizeof(stats) + debug_.Size() * sizeof(DebugSegment);
+    const auto count = parameters_.binCount;
+    if (!ranges_.Size()) {
+        ranges[0] = ranges[1] = {0, count};
+        energy_.Download(energy);
+        bytes += energy_.Size() * sizeof(float);
+        return;
+    }
+
+    ranges_.Download(ranges);
+    bytes += sizeof(ranges);
+    const std::size_t pitch = count * sizeof(float);
+    for (unsigned ear = 0; ear < 2; ++ear) {
+        const auto [begin, end] = ranges[ear];
+        if (begin >= end) continue;
+        if (end > count) throw std::runtime_error("CUDA produced an invalid echogram range");
+        const std::size_t offset = static_cast<std::size_t>(ear) * BandCount * count + begin;
+        const std::size_t width = (end - begin) * sizeof(float);
+        CheckCuda(cudaMemcpy2D(energy + offset, pitch, energy_.Data() + offset, pitch,
+                               width, BandCount, cudaMemcpyDeviceToHost), "CUDA D2H echogram range");
+        bytes += width * BandCount;
+    }
 }
 
 } // namespace acoustics::cuda

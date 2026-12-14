@@ -433,6 +433,146 @@ void TestFullTrace() {
     Require(blocked.energy[0][0] == 0.0 && blocked.energy[1][0] == 0.0, "Wall occludes both ears");
 }
 
+void TestOptimizations() {
+    AcousticMaterialLibrary materials;
+    const auto wall = materials.RegisterMaterial({"Cache wall", OctaveBands(0.2f), 0.0f});
+    BVH bvh;
+    const auto buildWall = [&](float x) {
+        AcousticSceneGeometry geometry;
+        geometry.AddQuad({x, -1, -1}, {x, 1, -1}, {x, 1, 1}, {x, -1, 1}, wall);
+        bvh.Build(geometry);
+    };
+    buildWall(2.0f);
+
+    const acoustics::Simulator simulator(bvh, materials);
+    acoustics::Source beam;
+    beam.pattern = acoustics::Source::Pattern::Parallel;
+    beam.direction = {1, 0, 0};
+    beam.emitterRadius = 0.0f;
+    std::vector<acoustics::Source> sources{beam};
+    acoustics::Receiver listener;
+    listener.headCenter = {1, 0, 0};
+    listener.earRadius = 0.0625f;
+    listener.earSpacing = 0.25f;
+    listener.headRadius = 0.0625f;
+    acoustics::Settings settings;
+    settings.backend = acoustics::ExecutionBackend::Cuda;
+    settings.raysPerSource = 1;
+    settings.maxBounces = 1;
+    settings.maxDuration = 0.025f;
+    settings.maxSegmentDistance = 4.0f;
+    settings.cudaCacheScene = true;
+    settings.cudaReuseBuffers = true;
+    settings.cudaTrimOutput = true;
+    settings.cudaTraversal = acoustics::CudaTraversal::Auto;
+    settings.cudaDirectTriangleLimit = 2;
+    float echoDuration = 0.05f;
+
+    const auto check = [&](bool debug) {
+        acoustics::Echogram expected(echoDuration), actual(echoDuration);
+        std::vector<acoustics::RayDebugSegment> expectedDebug, actualDebug;
+        const acoustics::Simulator reference(bvh, materials);
+        auto baseline = settings;
+        baseline.cudaCacheScene = baseline.cudaReuseBuffers = baseline.cudaTrimOutput = false;
+        baseline.cudaTraversal = acoustics::CudaTraversal::Bvh;
+        const auto expectedStats = reference.Run(sources, listener, expected, baseline,
+                                                 debug ? &expectedDebug : nullptr);
+        const auto actualStats = simulator.Run(sources, listener, actual, settings, debug ? &actualDebug : nullptr);
+        const auto timings = simulator.LastCudaTimings();
+        Require(timings.kernelLaunches == sources.size(), "Optimized CUDA executed all sources");
+        CompareStats(actualStats, expectedStats);
+        CompareEnergy(SumEnergy(actual), SumEnergy(expected), 1e-5, "Optimized CUDA energy");
+        for (unsigned ear = 0; ear < 2; ++ear) {
+            const auto& a = ear == 0 ? actual.left : actual.right;
+            const auto& b = ear == 0 ? expected.left : expected.right;
+            double error = 0.0, referenceEnergy = 0.0;
+            for (std::size_t i = 0; i < a.size(); ++i) {
+                for (unsigned band = 0; band < OctaveBands::Count; ++band) {
+                    error += std::abs(a[i][band] - b[i][band]);
+                    referenceEnergy += b[i][band];
+                }
+            }
+            Require(error <= 1e-9 + 1e-5 * referenceEnergy, "Optimized CUDA preserves time bins");
+        }
+        Require(actualDebug.size() == expectedDebug.size(), "Optimized CUDA debug path count");
+        for (std::size_t i = 0; i < actualDebug.size(); ++i) {
+            const auto& a = actualDebug[i];
+            const auto& b = expectedDebug[i];
+            CompareVector({a.start.x, a.start.y, a.start.z}, b.start, "Optimized CUDA debug start");
+            CompareVector({a.end.x, a.end.y, a.end.z}, b.end, "Optimized CUDA debug end");
+            Require(a.bounceCount == b.bounceCount, "Optimized CUDA debug bounce");
+        }
+        Require(timings.d2hBytes < reference.LastCudaTimings().d2hBytes, "Trimmed CUDA transfer saves bytes");
+        return timings;
+    };
+
+    const auto cold = check(true);
+    Require(cold.uploadedGeometry && cold.uploadedMaterials && cold.runAllocations > 0 && cold.usedDirect,
+            "CUDA cold uploads and auto direct threshold");
+    const auto warm = check(true);
+    Require(!warm.uploadedGeometry && !warm.uploadedMaterials && warm.runAllocations == 0 &&
+            warm.h2dBytes < cold.h2dBytes, "CUDA warm reuses scene and buffers");
+
+    // Move both ends and keep the source count constant. A stale emitter or receiver changes the echo.
+    sources.front().position.y = 0.25f;
+    listener.headCenter.y = 0.25f;
+    Require(check(true).runAllocations == 0, "Updated source and listener reuse storage");
+    listener.headCenter.y = 0.9f;
+    check(true); // No ear hits. Previous bins and range metadata must be reset.
+    listener.headCenter.y = 0.25f;
+
+    buildWall(1.5f); // Same triangle count and owner, different intersection distances.
+    const auto rebuilt = check(true);
+    Require(rebuilt.uploadedGeometry && !rebuilt.uploadedMaterials, "BVH rebuild invalidates only geometry");
+
+    AcousticMaterialLibrary replacement;
+    Require(replacement.RegisterMaterial({"Cache wall replacement", OctaveBands(0.7f), 0.0f}) == wall,
+            "Material replacement fixture keeps the ID");
+    materials = replacement;
+    const auto rematerialized = check(true);
+    Require(!rematerialized.uploadedGeometry && rematerialized.uploadedMaterials,
+            "Same-count material assignment invalidates only materials");
+
+    settings.cudaDirectTriangleLimit = 1;
+    Require(!check(false).usedDirect, "Auto selects BVH above threshold");
+    settings.cudaTraversal = acoustics::CudaTraversal::Direct;
+    sources.push_back(beam);
+    echoDuration = 0.1f;
+    settings.raysPerSource = 1024;
+    Require(check(false).runAllocations > 0, "Larger echo and source list grow buffers");
+    for (const uint32_t block : {64u, 128u, 256u, 512u}) {
+        settings.cudaBlockSize = block;
+        Require(check(true).runAllocations == (block == 64 ? 1u : 0u), "CUDA block sweep reuses capacity");
+    }
+
+    sources.resize(1);
+    settings.raysPerSource = 1;
+    echoDuration = 0.05f;
+    Require(check(false).runAllocations == 0, "Smaller run uses active extents of retained buffers");
+    bvh.Clear();
+    Require(check(true).uploadedGeometry, "Clearing BVH invalidates cached geometry");
+    simulator.ResetCudaResources();
+    const auto reset = check(false);
+    Require(reset.uploadedGeometry && reset.uploadedMaterials && reset.runAllocations > 0,
+            "Explicit reset restores cold resource behavior");
+    sources.front().pattern = acoustics::Source::Pattern::Omni;
+    settings.enableDirectSound = true;
+    const auto directOnly = check(false);
+    Require(directOnly.d2hBytes == sizeof(gpu::Stats) + sizeof(uint32_t) + 2 * sizeof(gpu::BinRange),
+            "CPU direct sound survives an empty GPU download interval");
+
+    settings.cudaCacheScene = false;
+    const auto reuseOnly = check(false);
+    Require(reuseOnly.uploadedGeometry && reuseOnly.uploadedMaterials && reuseOnly.runAllocations == 0,
+            "Buffer reuse is independent of scene caching");
+    settings.cudaCacheScene = true;
+    settings.cudaReuseBuffers = false;
+    check(false);
+    const auto cacheOnly = check(false);
+    Require(!cacheOnly.uploadedGeometry && !cacheOnly.uploadedMaterials && cacheOnly.runAllocations > 0,
+            "Scene caching is independent of buffer reuse");
+}
+
 } // namespace
 
 int main() {
@@ -444,6 +584,7 @@ int main() {
                   << "). Launching GPU primitive probes." << std::endl;
         TestPrimitives();
         TestFullTrace();
+        TestOptimizations();
         std::cout << "PASS: CUDA kernels executed on device 0 and matched CPU references.\n";
         return 0;
     } catch (const std::exception& error) {

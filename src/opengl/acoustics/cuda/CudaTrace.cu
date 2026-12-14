@@ -76,6 +76,12 @@ __device__ void DepositBin(float* bins, uint32_t binCount, unsigned ear, uint32_
     }
 }
 
+__device__ void ExtendRange(BinRange& range, uint32_t begin, uint32_t end) {
+    atomicMin(&range.begin, begin);
+    atomicMax(&range.end, end);
+}
+
+template <bool Trim>
 __device__ void DepositChord(UploadView view, unsigned ear, float start, float end, const Bands& energy) {
     const auto& cfg = view.parameters;
     if (!isfinite(start) || !isfinite(end) || end <= start || start < 0.0f || cfg.binCount == 0) return;
@@ -87,13 +93,16 @@ __device__ void DepositChord(UploadView view, unsigned ear, float start, float e
     if (duration <= 1e-9f || first == last) {
         const float arrival = duration <= 1e-9f ? ((start + end) * 0.5f) * cfg.sampleRate : first;
         if (static_cast<double>(arrival) < cfg.binCount) {
-            DepositBin(view.output.energy, cfg.binCount, ear, static_cast<uint32_t>(arrival), energy, 1.0f);
+            const auto bin = static_cast<uint32_t>(arrival);
+            DepositBin(view.output.energy, cfg.binCount, ear, bin, energy, 1.0f);
+            if constexpr (Trim) ExtendRange(view.output.ranges[ear], bin, bin + 1);
         }
         return;
     }
 
     const uint32_t stop = static_cast<double>(last) >= cfg.binCount
         ? cfg.binCount - 1 : static_cast<uint32_t>(last);
+    if constexpr (Trim) ExtendRange(view.output.ranges[ear], static_cast<uint32_t>(first), stop + 1);
     const float invSampleRate = 1.0f / cfg.sampleRate;
     const float invDuration = 1.0f / duration;
     for (uint32_t bin = static_cast<uint32_t>(first); bin <= stop; ++bin) {
@@ -105,6 +114,7 @@ __device__ void DepositChord(UploadView view, unsigned ear, float start, float e
     }
 }
 
+template <bool Trim>
 __device__ void Receive(UploadView view, Ray ray, float segment, float traveled, const Bands& energy, Stats& stats) {
     Chord ears[2]{};
     const auto mask = IntersectEars(ray, view.listener, 0.0f, segment, ears);
@@ -128,7 +138,7 @@ __device__ void Receive(UploadView view, Ray ray, float segment, float traveled,
         }
 
         const float speed = view.parameters.speedOfSound;
-        DepositChord(view, ear, (traveled + chord.nearT) / speed, (traveled + chord.farT) / speed,
+        DepositChord<Trim>(view, ear, (traveled + chord.nearT) / speed, (traveled + chord.farT) / speed,
                      ScaleBands(received, length / view.listener.depositDenominator));
     }
 }
@@ -149,7 +159,33 @@ __device__ void AddStats(Stats& dst, const Stats& src) {
     AddCounter(dst.russianRouletteKills, src.russianRouletteKills);
 }
 
-template <bool Capture>
+// Rare equal-distance hits use the reference walk to retain its leaf ordering.
+__device__ __noinline__ ClosestHit ResolveDirectTie(GeometryView geometry, Ray ray, float tMin, float tMax) {
+    return IntersectClosest(geometry, ray, tMin, tMax);
+}
+
+__device__ ClosestHit IntersectDirect(GeometryView geometry, Ray ray, float tMin, float tMax) {
+    ClosestHit hit{TraversalStatus::Miss, InvalidIndex, 0, {tMax, 0, 0}, {}};
+    bool tie = false;
+    for (uint32_t index = 0; index < geometry.triangleCount; ++index) {
+        TriangleHit candidate;
+        if (IntersectTriangle(ray, geometry.triangles[index], tMin, hit.triangle.t, candidate)) {
+            tie = hit.triangleIndex != InvalidIndex && candidate.t == hit.triangle.t;
+            hit.triangle = candidate;
+            hit.triangleIndex = index;
+        }
+    }
+    if (tie) return ResolveDirectTie(geometry, ray, tMin, tMax);
+    if (hit.triangleIndex != InvalidIndex) {
+        const Surface& surface = geometry.surfaces[hit.triangleIndex];
+        hit.status = TraversalStatus::Hit;
+        hit.materialId = surface.materialId;
+        hit.normal = Dot(ray.direction, surface.normal) < 0.0f ? surface.normal : Scale(surface.normal, -1.0f);
+    }
+    return hit;
+}
+
+template <bool Capture, bool Direct, bool Trim>
 __global__ void TraceKernel(UploadView view, TraceLaunch launch) {
     const uint64_t thread = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const auto& cfg = view.parameters;
@@ -178,7 +214,8 @@ __global__ void TraceKernel(UploadView view, TraceLaunch launch) {
         if (remaining <= 0.0f) break;
 
         const float limit = fminf(remaining, cfg.maxSegmentDistance);
-        const auto hit = IntersectClosest(view.scene.geometry, ray, cfg.rayOffset, limit);
+        const auto hit = Direct ? IntersectDirect(view.scene.geometry, ray, cfg.rayOffset, limit)
+                                : IntersectClosest(view.scene.geometry, ray, cfg.rayOffset, limit);
         if (hit.status == TraversalStatus::StackOverflow) {
             atomicExch(view.output.traversalError, 1u);
             return;
@@ -191,7 +228,7 @@ __global__ void TraceKernel(UploadView view, TraceLaunch launch) {
         }
         ++stats.segments;
         if (!cfg.enableDirectSound || source.pattern != Pattern::Omni || bounce != 0) {
-            Receive(view, ray, segment, traveled, energy, stats);
+            Receive<Trim>(view, ray, segment, traveled, energy, stats);
         }
 
         if (!hasHit) {
@@ -234,15 +271,30 @@ __global__ void TraceKernel(UploadView view, TraceLaunch launch) {
     AddStats(*view.output.stats, stats);
 }
 
+template <bool Capture, bool Direct>
+void LaunchWithOutput(UploadView view, TraceLaunch launch, unsigned blocks) {
+    if (view.output.ranges) {
+        TraceKernel<Capture, Direct, true><<<blocks, launch.blockSize>>>(view, launch);
+    } else {
+        TraceKernel<Capture, Direct, false><<<blocks, launch.blockSize>>>(view, launch);
+    }
+}
+
+template <bool Capture>
+void LaunchWithTraversal(UploadView view, TraceLaunch launch, unsigned blocks) {
+    if (launch.direct) LaunchWithOutput<Capture, true>(view, launch, blocks);
+    else LaunchWithOutput<Capture, false>(view, launch, blocks);
+}
+
 } // namespace
 
 void LaunchTrace(UploadView view, TraceLaunch launch) {
     const auto blocks = static_cast<unsigned>((static_cast<uint64_t>(view.parameters.raysPerSource)
                                                + launch.blockSize - 1) / launch.blockSize);
     if (launch.debugPaths == 0) {
-        TraceKernel<false><<<blocks, launch.blockSize>>>(view, launch);
+        LaunchWithTraversal<false>(view, launch, blocks);
     } else {
-        TraceKernel<true><<<blocks, launch.blockSize>>>(view, launch);
+        LaunchWithTraversal<true>(view, launch, blocks);
     }
     CheckCuda(cudaGetLastError(), "CUDA acoustic trace kernel launch");
 }

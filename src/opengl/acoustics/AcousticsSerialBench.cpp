@@ -72,6 +72,12 @@ struct Options {
     bool directOnly = false;
     bool directSound = false;
     uint32_t cudaBlockSize = 128;
+    uint32_t cudaDirectLimit = 12;
+    std::string cudaTraversal = "bvh";
+    bool cudaCacheScene = false;
+    bool cudaReuseBuffers = false;
+    bool cudaTrimOutput = false;
+    bool cudaCold = false;
     uint32_t minLanes = 1;
     uint32_t directLimit = acoustics::Settings::DefaultDirectPacketTriangleLimit;
     uint32_t bisections = 0;
@@ -128,6 +134,9 @@ void PrintUsage() {
         << "  --no-audio     skip RIR synthesis and convolution\n"
         << "  --variant V    backend variant: serial (default), sse2, avx2, auto, cuda, all\n"
         << "  --cuda-block N    CUDA threads per block (default 128)\n"
+        << "  --cuda-scene-cache --cuda-reuse-buffers --cuda-trim-output\n"
+        << "  --cuda-traversal bvh|direct|auto --cuda-direct-limit N (auto default 12)\n"
+        << "  --cuda-run cold|warm (default warm, cold clears resident resources per sample)\n"
         << "  --direct-sound    enable deterministic Omni direct sound\n"
         << "  --seed N --matched-rng   configure seed or match SIMD bounce draws in Serial\n"
         << "  --matched-emission --direct-only   match SIMD omni emission or disable bounces\n"
@@ -272,6 +281,48 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
         }
         if (arg == "--direct-sound") {
             options.directSound = true;
+            continue;
+        }
+        if (arg == "--cuda-scene-cache") {
+            options.cudaCacheScene = true;
+            continue;
+        }
+        if (arg == "--cuda-reuse-buffers") {
+            options.cudaReuseBuffers = true;
+            continue;
+        }
+        if (arg == "--cuda-trim-output") {
+            options.cudaTrimOutput = true;
+            continue;
+        }
+        if (arg == "--cuda-traversal") {
+            const char* value = requireValue("--cuda-traversal");
+            if (!value) return false;
+            options.cudaTraversal = value;
+            if (options.cudaTraversal != "bvh" && options.cudaTraversal != "direct" && options.cudaTraversal != "auto") {
+                error = "--cuda-traversal expects bvh, direct or auto";
+                return false;
+            }
+            continue;
+        }
+        if (arg == "--cuda-direct-limit") {
+            const char* value = requireValue("--cuda-direct-limit");
+            if (!value || (std::string_view(value) != "0" && !ParseUint(value, options.cudaDirectLimit))) {
+                error = "--cuda-direct-limit expects a non-negative integer";
+                return false;
+            }
+            if (std::string_view(value) == "0") options.cudaDirectLimit = 0;
+            continue;
+        }
+        if (arg == "--cuda-run") {
+            const char* value = requireValue("--cuda-run");
+            if (!value) return false;
+            const std::string_view mode = value;
+            if (mode != "cold" && mode != "warm") {
+                error = "--cuda-run expects cold or warm";
+                return false;
+            }
+            options.cudaCold = mode == "cold";
             continue;
         }
         if (arg == "--cuda-block") {
@@ -453,6 +504,12 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     settings.randomSeed = g_seed;
     settings.backend = variant.backend;
     settings.cudaBlockSize = options.cudaBlockSize;
+    settings.cudaDirectTriangleLimit = options.cudaDirectLimit;
+    settings.cudaCacheScene = options.cudaCacheScene;
+    settings.cudaReuseBuffers = options.cudaReuseBuffers;
+    settings.cudaTrimOutput = options.cudaTrimOutput;
+    if (options.cudaTraversal == "direct") settings.cudaTraversal = acoustics::CudaTraversal::Direct;
+    if (options.cudaTraversal == "auto") settings.cudaTraversal = acoustics::CudaTraversal::Auto;
     settings.enableDirectSound = options.directSound;
     settings.enableSmallScenePacketGeometry = options.packetGeometry;
     settings.directPacketTriangleLimit = options.directLimit;
@@ -669,7 +726,7 @@ public:
         if (!path)
             return;
         cudaPath_ = *path;
-        *cudaPath_ += ".cuda.csv";
+        *cudaPath_ += ".cuda-v3.csv";
         const bool exists = std::filesystem::exists(*path);
         const bool empty = !exists || std::filesystem::file_size(*path) == 0;
         auto samplePath = *path;
@@ -718,6 +775,8 @@ public:
             if (!cuda_) throw std::runtime_error("Could not open CSV: " + cudaPath_->string());
             if (empty) {
                 cuda_ << "scene,triangles,rays,seed,repeat,block_size,max_bounces,duration_sec,direct_sound,"
+                         "resource_mode,cache_scene,reuse_buffers,trim_output,requested_traversal,actual_traversal,direct_limit,"
+                         "uploaded_geometry,uploaded_materials,run_allocations,h2d_bytes,d2h_bytes,"
                          "launches,preparation_ms,h2d_ms,kernel_ms,d2h_ms,conversion_ms,direct_sound_ms,total_ms,"
                          "emitted,segments,surface_hits,ear_hits,left_ear_hits,right_ear_hits,"
                          "head_occlusions,escaped,roulette_kills,energy\n";
@@ -727,7 +786,12 @@ public:
         cuda_ << std::setprecision(17) << (options.neon ? "neon" : "shoebox") << ',' << triangles << ','
               << settings.raysPerSource << ',' << settings.randomSeed << ',' << repeat << ','
               << settings.cudaBlockSize << ',' << settings.maxBounces << ',' << settings.maxDuration << ','
-              << settings.enableDirectSound << ',' << gpu.kernelLaunches << ',' << gpu.preparationMs << ','
+              << settings.enableDirectSound << ',' << (options.cudaCold ? "cold" : "warm") << ','
+              << settings.cudaCacheScene << ',' << settings.cudaReuseBuffers << ',' << settings.cudaTrimOutput
+              << ',' << options.cudaTraversal << ',' << (gpu.usedDirect ? "direct" : "bvh") << ','
+              << settings.cudaDirectTriangleLimit << ',' << gpu.uploadedGeometry << ',' << gpu.uploadedMaterials
+              << ',' << gpu.runAllocations << ',' << gpu.h2dBytes << ',' << gpu.d2hBytes
+              << ',' << gpu.kernelLaunches << ',' << gpu.preparationMs << ','
               << gpu.h2dMs << ',' << gpu.kernelMs << ',' << gpu.d2hMs << ',' << gpu.conversionMs
               << ',' << gpu.directSoundMs << ',' << total
               << ',' << stats.emitted << ',' << stats.segments << ',' << stats.surfaceHits << ',' << stats.earHits
@@ -856,9 +920,13 @@ bool RunRayCount(
     };
 
     double lastWarmupMs = 0.0;
-    for (int i = 0; i < options.warmup; ++i) {
+    const int traceWarmups = cuda && !options.cudaCold && (settings.cudaCacheScene || settings.cudaReuseBuffers)
+        ? std::max(1, options.warmup) : options.warmup;
+    for (int i = 0; i < traceWarmups; ++i) {
+        if (cuda && options.cudaCold) simulator.ResetCudaResources();
         const auto start = std::chrono::steady_clock::now();
         const acoustics::TraceStats stats = simulator.Run(sources, listener, echogram, settings, nullptr);
+        if (cuda && options.cudaCold) simulator.ResetCudaResources();
         lastWarmupMs = ElapsedMs(start);
         Fingerprint fingerprint;
         fingerprint.stats = stats;
@@ -879,8 +947,10 @@ bool RunRayCount(
     Fingerprint last{};
     std::cout << "TRACE_BEGIN rays=" << rays << " repeats=" << traceRepeats << "\n" << std::flush;
     for (int i = 0; i < traceRepeats; ++i) {
+        if (cuda && options.cudaCold) simulator.ResetCudaResources();
         const auto start = std::chrono::steady_clock::now();
         const acoustics::TraceStats stats = simulator.Run(sources, listener, echogram, settings, nullptr);
+        if (cuda && options.cudaCold) simulator.ResetCudaResources();
         traceMs.push_back(ElapsedMs(start));
         const auto gpu = simulator.LastCudaTimings();
         if (cuda && gpu.kernelLaunches == 0) throw std::runtime_error("CUDA benchmark did not launch tracing");
@@ -891,6 +961,9 @@ bool RunRayCount(
         if (cuda) {
             csv.WriteCuda(options, settings, scratch.GetTriangleCount(), i + 1, gpu, traceMs.back(), last);
             std::cout << "  CUDA block=" << settings.cudaBlockSize << " launches=" << gpu.kernelLaunches
+                      << " traversal=" << (gpu.usedDirect ? "direct" : "bvh")
+                      << " uploads=" << gpu.uploadedGeometry << '/' << gpu.uploadedMaterials
+                      << " runAllocs=" << gpu.runAllocations << " bytes=" << gpu.h2dBytes << '/' << gpu.d2hBytes
                       << " prep=" << gpu.preparationMs << " H2D=" << gpu.h2dMs << " kernel=" << gpu.kernelMs
                       << " D2H=" << gpu.d2hMs << " result=" << gpu.conversionMs
                       << " direct=" << gpu.directSoundMs << " total=" << traceMs.back()

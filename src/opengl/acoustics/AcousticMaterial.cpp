@@ -120,6 +120,7 @@ void AcousticMaterialLibrary::RegisterDefaultPresets() {
 uint32_t AcousticMaterialLibrary::RegisterMaterial(const AcousticMaterial& material) {
     const uint32_t id = static_cast<uint32_t>(m_materials.size());
     m_materials.push_back(material);
+    revision_.Advance();
     return id;
 }
 

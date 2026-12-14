@@ -22,15 +22,29 @@ class DeviceBuffer {
     static_assert(std::is_trivially_copyable_v<T>);
 
 public:
-    explicit DeviceBuffer(std::size_t count) : count_(count) {
+    explicit DeviceBuffer(std::size_t count) { Resize(count); }
+
+    // Retain capacity while copies and clears are limited to the active size.
+    bool Resize(std::size_t count) {
         if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
             throw std::length_error("CUDA buffer byte size overflow");
         }
-        if (count != 0) {
+        const bool grow = count > capacity_;
+        if (grow) {
             void* allocation = nullptr;
-            CheckCuda(cudaMalloc(&allocation, Bytes()), "cudaMalloc");
+            CheckCuda(cudaMalloc(&allocation, count * sizeof(T)), "cudaMalloc");
+            if (data_) {
+                const auto result = cudaFree(data_);
+                if (result != cudaSuccess) {
+                    (void)cudaFree(allocation);
+                    CheckCuda(result, "cudaFree while resizing buffer");
+                }
+            }
             data_ = static_cast<T*>(allocation);
+            capacity_ = count;
         }
+        count_ = count;
+        return grow;
     }
 
     ~DeviceBuffer() {
@@ -44,6 +58,7 @@ public:
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 
     [[nodiscard]] T* Data() const noexcept { return data_; }
+    [[nodiscard]] std::size_t Size() const noexcept { return count_; }
 
     void Upload(const T* host) {
         if (count_) CheckCuda(cudaMemcpy(data_, host, Bytes(), cudaMemcpyHostToDevice), "CUDA H2D copy");
@@ -61,7 +76,8 @@ private:
     [[nodiscard]] std::size_t Bytes() const noexcept { return count_ * sizeof(T); }
 
     T* data_ = nullptr;
-    std::size_t count_;
+    std::size_t count_ = 0;
+    std::size_t capacity_ = 0;
 };
 
 } // namespace acoustics::cuda

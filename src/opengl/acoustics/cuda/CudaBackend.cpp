@@ -39,9 +39,30 @@ private:
 
 } // namespace
 
+struct RunStorage {
+    DeviceRun run;
+    std::vector<float> bins;
+    std::vector<DebugSegment> segments;
+};
+
+struct Resources {
+    std::unique_ptr<DeviceScene> scene;
+    std::unique_ptr<RunStorage> workspace;
+
+    ~Resources() {
+        int previous = 0;
+        const bool restore = cudaGetDevice(&previous) == cudaSuccess && previous != 0 &&
+            cudaSetDevice(0) == cudaSuccess;
+        workspace.reset();
+        scene.reset();
+        if (restore) (void)cudaSetDevice(previous);
+    }
+};
+
 TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
                     const std::vector<Source>& sources, const Receiver& receiver, const Settings& settings,
-                    Echogram& echo, std::vector<RayDebugSegment>* debug, CudaTraceTimings& timings) {
+                    Echogram& echo, std::vector<RayDebugSegment>* debug, CudaTraceTimings& timings,
+                    std::shared_ptr<Resources>& resources) {
     const auto preparationStart = Clock::now();
     SelectDevice(0);
     cudaDeviceProp device{};
@@ -81,18 +102,42 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
         stride = settings.maxBounces + 1;
     }
 
-    const DeviceScene scene(bvh, materials, &timings.h2dMs);
-    const DeviceRun run(sources, receiver, settings, echo, paths * stride, &timings.h2dMs);
-    const auto view = run.View(scene);
-    std::vector<float> bins(static_cast<std::size_t>(view.parameters.binCount) * 2 * BandCount);
-    std::vector<DebugSegment> segments(view.output.debugCapacity);
+    if (settings.cudaCacheScene || settings.cudaReuseBuffers) {
+        if (resources.use_count() != 1) resources = std::make_shared<Resources>();
+        if (settings.cudaCacheScene) {
+            if (!resources->scene) resources->scene = std::make_unique<DeviceScene>();
+        } else {
+            resources->scene.reset();
+        }
+        if (settings.cudaReuseBuffers) {
+            if (!resources->workspace) resources->workspace = std::make_unique<RunStorage>();
+        } else {
+            resources->workspace.reset();
+        }
+    } else {
+        resources.reset();
+    }
+
+    DeviceScene localScene;
+    RunStorage localWorkspace;
+    auto& scene = settings.cudaCacheScene ? *resources->scene : localScene;
+    auto& workspace = settings.cudaReuseBuffers ? *resources->workspace : localWorkspace;
+    scene.Update(bvh, materials, &timings);
+    workspace.run.Prepare(sources, receiver, settings, echo, paths * stride, &timings);
+    const auto view = workspace.run.View(scene);
+    auto& bins = workspace.bins;
+    auto& segments = workspace.segments;
+    bins.resize(static_cast<std::size_t>(view.parameters.binCount) * 2 * BandCount);
+    segments.resize(view.output.debugCapacity);
+    timings.usedDirect = settings.cudaTraversal == CudaTraversal::Direct ||
+        (settings.cudaTraversal == CudaTraversal::Auto && bvh.GetTriangleCount() <= settings.cudaDirectTriangleLimit);
     Event start, stop;
     timings.preparationMs = std::max(0.0, MillisecondsSince(preparationStart) - timings.h2dMs);
 
     start.Record();
     uint64_t first = 0;
     for (const uint32_t index : active) {
-        LaunchTrace(view, {index, block, first, total, paths, stride});
+        LaunchTrace(view, {index, block, first, total, paths, stride, timings.usedDirect});
         first += settings.raysPerSource;
         ++timings.kernelLaunches;
     }
@@ -102,7 +147,8 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
     Stats stats{};
     uint32_t traversalError = 0;
     const auto downloadStart = Clock::now();
-    run.Download(bins.data(), stats, segments.data(), traversalError);
+    BinRange ranges[2]{};
+    workspace.run.Download(bins.data(), stats, segments.data(), traversalError, ranges, timings.d2hBytes);
     timings.d2hMs = MillisecondsSince(downloadStart);
     if (traversalError != 0) {
         throw std::runtime_error("CUDA acoustic traversal stack overflow");
@@ -120,7 +166,7 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
         auto& channel = ear == 0 ? echo.left : echo.right;
         for (unsigned band = 0; band < BandCount; ++band) {
             const auto offset = (ear * BandCount + band) * channel.size();
-            for (std::size_t bin = 0; bin < channel.size(); ++bin) {
+            for (std::size_t bin = ranges[ear].begin; bin < ranges[ear].end; ++bin) {
                 channel[bin][band] += bins[offset + bin];
             }
         }

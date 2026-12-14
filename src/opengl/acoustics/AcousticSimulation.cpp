@@ -1466,7 +1466,13 @@ TraceStats Simulator::Run(
     lastCudaTimings_ = {};
     if (activeBackend == ExecutionBackend::Cuda) {
 #if defined(ACOUSTICS_HAS_CUDA)
-        return cuda::RunTrace(bvh_, materials_, sources, receiver, cfg, echogram, debugSegments, lastCudaTimings_);
+        try {
+            return cuda::RunTrace(bvh_, materials_, sources, receiver, cfg, echogram, debugSegments,
+                                  lastCudaTimings_, cudaResources_);
+        } catch (...) {
+            ResetCudaResources();
+            throw;
+        }
 #else
         throw std::runtime_error("CUDA acoustic backend requires a build with ACOUSTICS_ENABLE_CUDA=ON");
 #endif

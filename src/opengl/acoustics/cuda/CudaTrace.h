@@ -11,6 +11,7 @@ struct TraceLaunch {
     uint64_t totalActiveRays;
     uint32_t debugPaths;
     uint32_t debugStride;
+    bool direct;
 };
 
 void LaunchTrace(UploadView view, TraceLaunch launch);
