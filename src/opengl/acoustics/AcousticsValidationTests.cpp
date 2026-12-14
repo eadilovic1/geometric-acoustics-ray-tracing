@@ -569,11 +569,44 @@ bool TestComplexGeometry(acoustics::ExecutionBackend backend) {
     };
     std::cout << "Complex trace: " << stats.emitted << " rays, " << stats.surfaceHits
               << " surface hits, " << stats.earHits << " ear hits\n";
+    const bool cudaExecution = backend != acoustics::ExecutionBackend::Cuda ||
+        Report(simulator.LastCudaTimings().kernelLaunches == 1, "Neon City trace kernel completed on CUDA");
     const bool simulation = Report(stats.emitted == settings.raysPerSource &&
         stats.surfaceHits > 0 && stats.segments > stats.emitted &&
         hasValidEnergy(echogram.left) && hasValidEnergy(echogram.right),
         "9.6 Complex trace produces finite energy in both ears");
-    return intersections && simulation;
+    if (cudaExecution && simulation && backend == acoustics::ExecutionBackend::Cuda) {
+        auto referenceSettings = settings;
+        referenceSettings.backend = acoustics::ExecutionBackend::Serial;
+        referenceSettings.matchSimdRandomDraws = true;
+        referenceSettings.matchSimdOmniEmission = true;
+        acoustics::Echogram reference(settings.maxDuration), repeated(settings.maxDuration);
+        const auto cpu = simulator.Run({source}, listener, reference, referenceSettings);
+        settings.cudaBlockSize = 256;
+        const auto repeat = simulator.Run({source}, listener, repeated, settings);
+        std::cout << "Neon matched Serial/CUDA surface hits " << cpu.surfaceHits << '/' << stats.surfaceHits
+                  << ", ear hits " << cpu.earHits << '/' << stats.earHits << '\n';
+        bool stable = simulator.LastCudaTimings().kernelLaunches == 1 &&
+            repeat.emitted == stats.emitted && repeat.surfaceHits == stats.surfaceHits &&
+            repeat.leftEarHits == stats.leftEarHits && repeat.rightEarHits == stats.rightEarHits &&
+            repeat.segments == stats.segments && repeat.headOcclusions == stats.headOcclusions &&
+            repeat.escaped == stats.escaped && repeat.russianRouletteKills == stats.russianRouletteKills;
+        for (const bool isLeft : {true, false}) {
+            const auto& original = isLeft ? echogram.left : echogram.right;
+            const auto& matched = isLeft ? reference.left : reference.right;
+            const auto& rerun = isLeft ? repeated.left : repeated.right;
+            for (std::size_t band = 0; band < OctaveBands::Count; ++band) {
+                const double gpuEnergy = BandEnergy(original, band);
+                const double cpuEnergy = BandEnergy(matched, band);
+                const double repeatEnergy = BandEnergy(rerun, band);
+                std::cout << "  " << (isLeft ? "L" : "R") << ' ' << OctaveBands::Frequencies[band]
+                          << " Hz CUDA-Serial energy = " << gpuEnergy - cpuEnergy << '\n';
+                stable &= std::abs(repeatEnergy - gpuEnergy) <= 1e-9 + 1e-5 * gpuEnergy;
+            }
+        }
+        return intersections && Report(stable, "Neon CUDA trace repeatable across block sizes");
+    }
+    return cudaExecution && intersections && simulation;
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,7 +1274,7 @@ int main(int argc, char** argv) {
                 return static_cast<char>(std::tolower(c));
             });
         } else {
-            std::cerr << "Usage: AcousticsValidationTests [--backend serial|sse2|avx2|auto|all]\n";
+            std::cerr << "Usage: AcousticsValidationTests [--backend serial|sse2|avx2|auto|cuda|all]\n";
             return 2;
         }
     }
@@ -1261,6 +1294,13 @@ int main(int argc, char** argv) {
     } else if (backendArg == "avx2") {
         const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
         allPassed &= RunValidationSuite(resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "AVX2" : "SSE2");
+    } else if (backendArg == "cuda") {
+        try {
+            allPassed &= RunValidationSuite(acoustics::ExecutionBackend::Cuda, "CUDA device trace");
+        } catch (const std::exception& error) {
+            std::cerr << "CUDA validation failed: " << error.what() << '\n';
+            return 1;
+        }
     } else if (backendArg == "auto") {
         const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto);
         const char* label = resolved == acoustics::ExecutionBackend::Avx2

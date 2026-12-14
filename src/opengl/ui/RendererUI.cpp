@@ -1864,11 +1864,12 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::TextColored(Pal::TextMid, "Air pressure: 101.325 kPa (fixed)");
 
         int backendIndex = static_cast<int>(settings.backend);
-        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2"};
+        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2", "CUDA"};
         if (ImGui::Combo("Backend", &backendIndex, backendNames, IM_ARRAYSIZE(backendNames)))
             settings.backend = static_cast<acoustics::ExecutionBackend>(backendIndex);
 
 #if defined(ACOUSTICS_HAS_OPENMP)
+        ImGui::BeginDisabled(settings.backend == acoustics::ExecutionBackend::Cuda);
         ImGui::Checkbox("OpenMP", &settings.enableOpenMP);
         ImGui::BeginDisabled(!settings.enableOpenMP);
         ImGui::SetNextItemWidth(buttonWidth * 0.5f);
@@ -1881,6 +1882,7 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
             settings.workSchedule = static_cast<acoustics::WorkSchedule>(scheduleIndex);
         ImGui::EndDisabled();
         ImGui::TextColored(Pal::TextDim, "Threads 0 uses the OpenMP default team size.");
+        ImGui::EndDisabled();
 #else
         ImGui::BeginDisabled();
         bool openMpUnavailable = false;
@@ -2015,8 +2017,12 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Indent();
         ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextMid);
         ImGui::Text("Simulation: %.1f ms", run.traceMilliseconds);
-        ImGui::Text("Backend: %s    Threads: %d",
-                    acoustics::ExecutionBackendName(run.resolvedBackend), run.activeThreads);
+        if (run.resolvedBackend == acoustics::ExecutionBackend::Cuda) {
+            ImGui::TextUnformatted("Backend: CUDA");
+        } else {
+            ImGui::Text("Backend: %s    Threads: %d",
+                        acoustics::ExecutionBackendName(run.resolvedBackend), run.activeThreads);
+        }
         ImGui::Text("Triangles: %s", FormatCompact(run.triangleCount).c_str());
         ImGui::Text("Rays: %s    Ear hits: %s (L: %s, R: %s)",
                     FormatCompact(run.stats.emitted).c_str(),

@@ -30,7 +30,7 @@ __global__ void ProbeKernel(UploadView view, const ProbeCase* cases, uint32_t co
         }
         if (view.output.debugCapacity != 0) {
             upload->debugSegment = view.output.debugSegments[0];
-            view.output.debugSegments[0] = {{1, 2, 3}, {4, 5, 6}, 1, 5, 2};
+            view.output.debugSegments[0] = {{1, 2, 3}, {4, 5, 6}, 1, 5, 2, 1};
         }
     }
 

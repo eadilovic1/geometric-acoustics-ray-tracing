@@ -70,6 +70,8 @@ struct Options {
     bool matchedRng = false;
     bool matchedEmission = false;
     bool directOnly = false;
+    bool directSound = false;
+    uint32_t cudaBlockSize = 128;
     uint32_t minLanes = 1;
     uint32_t directLimit = acoustics::Settings::DefaultDirectPacketTriangleLimit;
     uint32_t bisections = 0;
@@ -124,7 +126,9 @@ void PrintUsage() {
         << "                 " << kProfileTargetSec << " s, trace repeats increase up to\n"
         << "                 " << kProfileRepeatCap << " so CPU sampling has a longer window.\n"
         << "  --no-audio     skip RIR synthesis and convolution\n"
-        << "  --variant V    backend variant: serial (default), sse2, avx2, auto, all\n"
+        << "  --variant V    backend variant: serial (default), sse2, avx2, auto, cuda, all\n"
+        << "  --cuda-block N    CUDA threads per block (default 128)\n"
+        << "  --direct-sound    enable deterministic Omni direct sound\n"
         << "  --seed N --matched-rng   configure seed or match SIMD bounce draws in Serial\n"
         << "  --matched-emission --direct-only   match SIMD omni emission or disable bounces\n"
         << "  --bisect N --direct-limit N   bisect walls or override direct-kernel threshold\n"
@@ -266,6 +270,18 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
             options.matchedEmission = true;
             continue;
         }
+        if (arg == "--direct-sound") {
+            options.directSound = true;
+            continue;
+        }
+        if (arg == "--cuda-block") {
+            const char* value = requireValue("--cuda-block");
+            if (!value || !ParseUint(value, options.cudaBlockSize) || options.cudaBlockSize > 1024) {
+                error = "--cuda-block expects a thread count from 1 to 1024";
+                return false;
+            }
+            continue;
+        }
         if (arg == "--direct-only") {
             options.directOnly = true;
             continue;
@@ -324,8 +340,8 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
             std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
                 return static_cast<char>(std::tolower(c));
             });
-            if (v != "serial" && v != "sse2" && v != "avx2" && v != "auto" && v != "all") {
-                error = "--variant expects serial, sse2, avx2, auto, or all";
+            if (v != "serial" && v != "sse2" && v != "avx2" && v != "auto" && v != "cuda" && v != "all") {
+                error = "--variant expects serial, sse2, avx2, auto, cuda, or all";
                 return false;
             }
             options.variant = std::move(v);
@@ -374,6 +390,10 @@ bool ParseArgs(int argc, char** argv, Options& options, std::string& error) {
         return false;
     }
 
+    if (options.variant == "cuda" && options.openmpMatrix) {
+        error = "--variant cuda cannot be combined with --openmp-matrix";
+        return false;
+    }
     if (options.profile)
         options.audio = false;
     return true;
@@ -432,6 +452,8 @@ acoustics::Settings MakeSettings(uint32_t rays, const VariantRun& variant, const
     settings.maxDuration = options.neon ? 0.3f : kDurationSec;
     settings.randomSeed = g_seed;
     settings.backend = variant.backend;
+    settings.cudaBlockSize = options.cudaBlockSize;
+    settings.enableDirectSound = options.directSound;
     settings.enableSmallScenePacketGeometry = options.packetGeometry;
     settings.directPacketTriangleLimit = options.directLimit;
     settings.enableLeanBvh4 = options.lean;
@@ -646,6 +668,8 @@ public:
     explicit CsvWriter(const std::optional<std::filesystem::path>& path) {
         if (!path)
             return;
+        cudaPath_ = *path;
+        *cudaPath_ += ".cuda.csv";
         const bool exists = std::filesystem::exists(*path);
         const bool empty = !exists || std::filesystem::file_size(*path) == 0;
         auto samplePath = *path;
@@ -685,9 +709,37 @@ public:
                 << std::setprecision(17) << row.checksum << '\n';
     }
 
+    void WriteCuda(const Options& options, const acoustics::Settings& settings, std::size_t triangles,
+                   int repeat, const acoustics::CudaTraceTimings& gpu, double total, const Fingerprint& result) {
+        if (!cudaPath_) return;
+        if (!cuda_.is_open()) {
+            const bool empty = !std::filesystem::exists(*cudaPath_) || std::filesystem::file_size(*cudaPath_) == 0;
+            cuda_.open(*cudaPath_, std::ios::app);
+            if (!cuda_) throw std::runtime_error("Could not open CSV: " + cudaPath_->string());
+            if (empty) {
+                cuda_ << "scene,triangles,rays,seed,repeat,block_size,max_bounces,duration_sec,direct_sound,"
+                         "launches,preparation_ms,h2d_ms,kernel_ms,d2h_ms,conversion_ms,direct_sound_ms,total_ms,"
+                         "emitted,segments,surface_hits,ear_hits,left_ear_hits,right_ear_hits,"
+                         "head_occlusions,escaped,roulette_kills,energy\n";
+            }
+        }
+        const auto& stats = result.stats;
+        cuda_ << std::setprecision(17) << (options.neon ? "neon" : "shoebox") << ',' << triangles << ','
+              << settings.raysPerSource << ',' << settings.randomSeed << ',' << repeat << ','
+              << settings.cudaBlockSize << ',' << settings.maxBounces << ',' << settings.maxDuration << ','
+              << settings.enableDirectSound << ',' << gpu.kernelLaunches << ',' << gpu.preparationMs << ','
+              << gpu.h2dMs << ',' << gpu.kernelMs << ',' << gpu.d2hMs << ',' << gpu.conversionMs
+              << ',' << gpu.directSoundMs << ',' << total
+              << ',' << stats.emitted << ',' << stats.segments << ',' << stats.surfaceHits << ',' << stats.earHits
+              << ',' << stats.leftEarHits << ',' << stats.rightEarHits << ',' << stats.headOcclusions << ','
+              << stats.escaped << ',' << stats.russianRouletteKills << ',' << result.energy << '\n';
+    }
+
 private:
     std::ofstream stream_;
     std::ofstream samples_;
+    std::optional<std::filesystem::path> cudaPath_;
+    std::ofstream cuda_;
 };
 
 std::vector<double> TimePhase(int warmup, int repeats, const auto& call) {
@@ -764,6 +816,7 @@ bool RunRayCount(
 
     const acoustics::Simulator simulator(bvh, AcousticMaterialLibrary::Instance());
     acoustics::Echogram echogram(settings.maxDuration);
+    const bool cuda = variant.backend == acoustics::ExecutionBackend::Cuda;
     std::optional<Fingerprint> expected;
     auto accept = [&](const Fingerprint& fingerprint) {
         Consume(fingerprint.energy + static_cast<double>(fingerprint.stats.earHits));
@@ -771,7 +824,7 @@ bool RunRayCount(
             expected = fingerprint;
             return true;
         }
-        if (SameFingerprint(*expected, fingerprint))
+        if (!cuda && SameFingerprint(*expected, fingerprint))
             return true;
         const bool sameCounts = expected->stats.emitted == fingerprint.stats.emitted
             && expected->stats.segments == fingerprint.stats.segments
@@ -785,8 +838,14 @@ bool RunRayCount(
         // Counters stay exact; only the echogram reduction order moves the last bits.
         const bool reductionOrderSchedule = variant.schedule == acoustics::WorkSchedule::Dynamic
             || variant.schedule == acoustics::WorkSchedule::Guided;
-        if (reductionOrderSchedule && sameCounts && energyDelta <= 1e-9) {
-            std::cout << "  reduction-order energy drift " << std::setprecision(17) << energyDelta << "\n";
+        const double cudaTolerance = 1e-10 + 1e-5 * std::abs(expected->energy);
+        const bool sameEars = expected->stats.leftEarHits == fingerprint.stats.leftEarHits &&
+                              expected->stats.rightEarHits == fingerprint.stats.rightEarHits;
+        if (sameCounts && ((cuda && sameEars && energyDelta <= cudaTolerance) ||
+                           (!cuda && reductionOrderSchedule && energyDelta <= 1e-9))) {
+            if (energyDelta > 0.0) {
+                std::cout << "  reduction-order energy drift " << std::setprecision(17) << energyDelta << "\n";
+            }
             return true;
         }
         std::cerr << "Result changed between passes with seed " << g_seed << " and " << rays << " rays\n"
@@ -823,10 +882,20 @@ bool RunRayCount(
         const auto start = std::chrono::steady_clock::now();
         const acoustics::TraceStats stats = simulator.Run(sources, listener, echogram, settings, nullptr);
         traceMs.push_back(ElapsedMs(start));
+        const auto gpu = simulator.LastCudaTimings();
+        if (cuda && gpu.kernelLaunches == 0) throw std::runtime_error("CUDA benchmark did not launch tracing");
         last.stats = stats;
         last.energy = EchogramEnergy(echogram);
         if (!accept(last))
             return false;
+        if (cuda) {
+            csv.WriteCuda(options, settings, scratch.GetTriangleCount(), i + 1, gpu, traceMs.back(), last);
+            std::cout << "  CUDA block=" << settings.cudaBlockSize << " launches=" << gpu.kernelLaunches
+                      << " prep=" << gpu.preparationMs << " H2D=" << gpu.h2dMs << " kernel=" << gpu.kernelMs
+                      << " D2H=" << gpu.d2hMs << " result=" << gpu.conversionMs
+                      << " direct=" << gpu.directSoundMs << " total=" << traceMs.back()
+                      << " ms\n";
+        }
     }
     std::cout << "TRACE_END\n";
 
@@ -1116,6 +1185,8 @@ int main(int argc, char** argv) {
         } else if (options.variant == "avx2") {
             const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Avx2);
             variants.push_back({resolved, resolved == acoustics::ExecutionBackend::Avx2 ? "avx2" : "sse2", options.openmp, options.threads, ParseSchedule(options.schedule)});
+        } else if (options.variant == "cuda") {
+            variants.push_back({acoustics::ExecutionBackend::Cuda, "cuda"});
         } else if (options.variant == "auto") {
             const auto resolved = acoustics::ResolveExecutionBackend(acoustics::ExecutionBackend::Auto);
             const char* label = resolved == acoustics::ExecutionBackend::Avx2

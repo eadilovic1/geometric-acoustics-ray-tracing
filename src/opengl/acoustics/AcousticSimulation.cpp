@@ -1,5 +1,9 @@
 #include "acoustics/SimdProfile.h"
 #include "acoustics/AcousticSimulation.h"
+
+#if defined(ACOUSTICS_HAS_CUDA)
+#include "cuda/CudaBackend.h"
+#endif
 #include "acoustics/BVHTraversal.h"
 #include "acoustics/PacketGeometry4.h"
 #include "acoustics/SimdMath.h"
@@ -1459,6 +1463,14 @@ TraceStats Simulator::Run(
     const ExecutionBackend activeBackend = ResolveExecutionBackend(cfg.backend);
     TraceStats stats;
     lastActiveThreads_ = 1;
+    lastCudaTimings_ = {};
+    if (activeBackend == ExecutionBackend::Cuda) {
+#if defined(ACOUSTICS_HAS_CUDA)
+        return cuda::RunTrace(bvh_, materials_, sources, receiver, cfg, echogram, debugSegments, lastCudaTimings_);
+#else
+        throw std::runtime_error("CUDA acoustic backend requires a build with ACOUSTICS_ENABLE_CUDA=ON");
+#endif
+    }
 
 #if defined(ACOUSTICS_HAS_OPENMP)
     if (cfg.enableOpenMP) {

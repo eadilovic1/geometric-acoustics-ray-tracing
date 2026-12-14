@@ -4,11 +4,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <limits>
 #include <stdexcept>
 
 namespace acoustics::cuda {
 namespace {
+
+using Clock = std::chrono::steady_clock;
+
+void RecordUpload(Clock::time_point start, double* milliseconds) {
+    if (milliseconds) {
+        CheckCuda(cudaStreamSynchronize(nullptr), "CUDA acoustic H2D transfer");
+        *milliseconds += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+}
 
 uint32_t Count32(std::size_t count) {
     if (count >= InvalidIndex) {
@@ -36,6 +46,8 @@ Parameters PackParameters(const Settings& settings, const Echogram& echo) {
     const float maxPathLength = settings.speedOfSound * settings.maxDuration;
     if (!std::isfinite(maxPathLength) || !(settings.speedOfSound > 0.0f) ||
         !(settings.maxDuration > 0.0f) || !(settings.maxSegmentDistance > 0.0f) ||
+        !std::isfinite(settings.rayOffset) || settings.rayOffset < 0.0f ||
+        !(settings.russianRouletteProb >= 0.0f && settings.russianRouletteProb <= 1.0f) ||
         settings.raysPerSource == 0 || !std::isfinite(echo.sampleRate) ||
         !(echo.sampleRate > 0.0f) || echo.left.size() != echo.right.size()) {
         throw std::invalid_argument("Invalid CUDA simulation parameters or echogram");
@@ -92,7 +104,7 @@ void SelectDevice(int deviceIndex) {
     CheckCuda(cudaSetDevice(deviceIndex), "cudaSetDevice");
 }
 
-DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials)
+DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials, double* h2dMs)
     : nodes_(Count32(bvh.GetNodeCount())),
       triangles_(Count32(bvh.GetTriangleCount())),
       surfaces_(bvh.GetTriangleCount()),
@@ -128,10 +140,12 @@ DeviceScene::DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& material
     }
     packedMaterials.push_back(PackMaterial(materials.GetMaterial(materialCount_)));
 
+    const auto uploadStart = Clock::now();
     nodes_.Upload(nodes.data());
     triangles_.Upload(triangles.data());
     surfaces_.Upload(surfaces.data());
     materials_.Upload(packedMaterials.data());
+    RecordUpload(uploadStart, h2dMs);
 }
 
 SceneView DeviceScene::View() const noexcept {
@@ -140,7 +154,7 @@ SceneView DeviceScene::View() const noexcept {
 }
 
 DeviceRun::DeviceRun(const std::vector<Source>& sources, const Receiver& receiver,
-                     const Settings& settings, const Echogram& echogram, uint32_t debugCapacity)
+                     const Settings& settings, const Echogram& echogram, uint32_t debugCapacity, double* h2dMs)
     : parameters_(PackParameters(settings, echogram)),
       listener_(PackListener(receiver, settings)),
       emitterCount_(Count32(sources.size())),
@@ -148,7 +162,8 @@ DeviceRun::DeviceRun(const std::vector<Source>& sources, const Receiver& receive
       emitters_(emitterCount_),
       energy_(EnergyCount(parameters_.binCount)),
       stats_(1),
-      debug_(debugCapacity_) {
+      debug_(debugCapacity_),
+      traversalError_(1) {
     std::vector<Emitter> emitters;
     emitters.reserve(emitterCount_);
     for (uint32_t index = 0; index < emitterCount_; ++index) {
@@ -161,19 +176,29 @@ DeviceRun::DeviceRun(const std::vector<Source>& sources, const Receiver& receive
                             PackBands(energy), cutoff, index});
     }
 
+    const auto uploadStart = Clock::now();
     emitters_.Upload(emitters.data());
+    RecordUpload(uploadStart, h2dMs);
     ClearOutputs();
 }
 
 UploadView DeviceRun::View(const DeviceScene& scene) const noexcept {
     return {scene.View(), emitters_.Data(), emitterCount_, listener_, parameters_,
-            {energy_.Data(), stats_.Data(), debug_.Data(), debugCapacity_}};
+            {energy_.Data(), stats_.Data(), debug_.Data(), debugCapacity_, traversalError_.Data()}};
 }
 
 void DeviceRun::ClearOutputs() {
     energy_.Clear();
     stats_.Clear();
     debug_.Clear();
+    traversalError_.Clear();
+}
+
+void DeviceRun::Download(float* energy, Stats& stats, DebugSegment* debug, uint32_t& traversalError) const {
+    traversalError_.Download(&traversalError);
+    stats_.Download(&stats);
+    energy_.Download(energy);
+    debug_.Download(debug);
 }
 
 } // namespace acoustics::cuda

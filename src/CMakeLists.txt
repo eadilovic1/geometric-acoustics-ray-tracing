@@ -153,10 +153,17 @@ target_compile_definitions(AcousticsValidationTests PRIVATE
 
 if(ACOUSTICS_ENABLE_CUDA)
     set(acoustics_cuda_dir opengl/acoustics/cuda)
+    add_library(AcousticsCudaKernels STATIC ${acoustics_cuda_dir}/CudaTrace.cu)
+    set_target_properties(AcousticsCudaKernels PROPERTIES
+        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES CUDA_RUNTIME_LIBRARY Shared
+    )
+    target_compile_options(AcousticsCudaKernels PRIVATE "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>")
     target_sources(${PROJECT_NAME} PRIVATE
         ${acoustics_cuda_dir}/CudaScene.cpp
+        ${acoustics_cuda_dir}/CudaBackend.cpp
     )
-    target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE ACOUSTICS_HAS_CUDA=1)
+    target_link_libraries(${PROJECT_NAME} PRIVATE AcousticsCudaKernels CUDA::cudart)
 
     add_executable(AcousticsCudaTests
         ${acoustics_cuda_dir}/AcousticsCudaTests.cpp

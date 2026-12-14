@@ -100,13 +100,13 @@ struct SceneView {
 };
 
 struct Stats {
-    uint64_t emitted, segments, surfaceHits, earHits, leftEarHits, rightEarHits;
-    uint64_t headOcclusions, escaped, russianRouletteKills;
+    unsigned long long emitted, segments, surfaceHits, earHits, leftEarHits, rightEarHits;
+    unsigned long long headOcclusions, escaped, russianRouletteKills;
 };
 
 struct DebugSegment {
     Vec3 start, end;
-    uint32_t sourceIndex, rayIndex, bounceCount;
+    uint32_t sourceIndex, rayIndex, bounceCount, valid;
 };
 
 struct OutputView {
@@ -114,6 +114,7 @@ struct OutputView {
     Stats* stats;
     DebugSegment* debugSegments;
     uint32_t debugCapacity;
+    uint32_t* traversalError;
 };
 
 struct UploadView {

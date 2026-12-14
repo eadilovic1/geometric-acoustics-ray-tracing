@@ -5,6 +5,7 @@
 #include "acoustics/SimdRng.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -268,6 +269,170 @@ void TestPrimitives() {
     CompareRay(cases.front(), emptyResult.rays.front(), empty, materials, receiver, settings, sources[0]);
 }
 
+using EarEnergy = std::array<std::array<double, OctaveBands::Count>, 2>;
+
+EarEnergy SumEnergy(const acoustics::Echogram& echo) {
+    EarEnergy energy{};
+    for (unsigned ear = 0; ear < 2; ++ear) {
+        const auto& channel = ear == 0 ? echo.left : echo.right;
+        for (const auto& bin : channel) {
+            for (unsigned band = 0; band < OctaveBands::Count; ++band) {
+                Require(std::isfinite(bin[band]) && bin[band] >= 0.0f, "Finite nonnegative echo energy");
+                energy[ear][band] += bin[band];
+            }
+        }
+    }
+    return energy;
+}
+
+void CompareEnergy(const EarEnergy& actual, const EarEnergy& expected, double relative, const char* label) {
+    double maxRelative = 0.0;
+    for (unsigned ear = 0; ear < 2; ++ear) {
+        for (unsigned band = 0; band < OctaveBands::Count; ++band) {
+            const double delta = std::abs(actual[ear][band] - expected[ear][band]);
+            const double reference = expected[ear][band];
+            if (reference > 1e-9) maxRelative = std::max(maxRelative, delta / reference);
+            if (delta > 1e-9 + relative * reference) {
+                throw std::runtime_error(std::string(label) + " ear " + std::to_string(ear) +
+                    " band " + std::to_string(band) + " actual " + std::to_string(actual[ear][band]) +
+                    " reference " + std::to_string(reference));
+            }
+        }
+    }
+    std::cout << label << " maximum relative energy delta " << maxRelative << '\n';
+}
+
+void CompareStats(const acoustics::TraceStats& gpu, const acoustics::TraceStats& cpu) {
+    Require(gpu.emitted == cpu.emitted && gpu.segments == cpu.segments && gpu.surfaceHits == cpu.surfaceHits &&
+            gpu.earHits == cpu.earHits && gpu.leftEarHits == cpu.leftEarHits && gpu.rightEarHits == cpu.rightEarHits &&
+            gpu.headOcclusions == cpu.headOcclusions && gpu.escaped == cpu.escaped &&
+            gpu.russianRouletteKills == cpu.russianRouletteKills, "TraceStats CPU/GPU parity");
+}
+
+struct TraceFixtureResult {
+    acoustics::TraceStats stats;
+    EarEnergy energy;
+};
+
+TraceFixtureResult CompareTrace(const char* label, const BVH& bvh, const AcousticMaterialLibrary& materials,
+                                const std::vector<acoustics::Source>& sources, const acoustics::Receiver& receiver,
+                                acoustics::Settings settings, uint32_t expectedLaunches, bool debug) {
+    const acoustics::Simulator simulator(bvh, materials);
+    acoustics::Echogram expected(settings.maxDuration);
+    acoustics::Echogram actual(settings.maxDuration);
+    std::vector<acoustics::RayDebugSegment> cpuPaths, gpuPaths;
+    settings.backend = acoustics::ExecutionBackend::Serial;
+    settings.matchSimdRandomDraws = true;
+    settings.matchSimdOmniEmission = true;
+    const auto cpu = simulator.Run(sources, receiver, expected, settings, debug ? &cpuPaths : nullptr);
+    settings.backend = acoustics::ExecutionBackend::Cuda;
+    const auto gpu = simulator.Run(sources, receiver, actual, settings, debug ? &gpuPaths : nullptr);
+    Require(simulator.LastCudaTimings().kernelLaunches == expectedLaunches, "Actual CUDA trace launch count");
+    CompareStats(gpu, cpu);
+    const auto energy = SumEnergy(actual);
+    // Integrated energy tolerates FP32 chord-endpoint cancellation and bin-boundary shifts.
+    CompareEnergy(energy, SumEnergy(expected), 2e-4, label);
+    if (debug) {
+        Require(gpuPaths.size() == cpuPaths.size(), "Debug segment count");
+        for (std::size_t i = 0; i < cpuPaths.size(); ++i) {
+            CompareVector({gpuPaths[i].start.x, gpuPaths[i].start.y, gpuPaths[i].start.z}, cpuPaths[i].start,
+                          "Debug segment start");
+            CompareVector({gpuPaths[i].end.x, gpuPaths[i].end.y, gpuPaths[i].end.z}, cpuPaths[i].end,
+                          "Debug segment end");
+            Require(gpuPaths[i].bounceCount == cpuPaths[i].bounceCount, "Debug segment bounce index");
+        }
+        // For the one-ray fixture, check the time distribution as well as the sum.
+        double difference = 0.0;
+        double reference = 0.0;
+        for (std::size_t bin = 0; bin < expected.BinCount(); ++bin) {
+            for (unsigned band = 0; band < OctaveBands::Count; ++band) {
+                difference += std::abs(actual.left[bin][band] - expected.left[bin][band]);
+                difference += std::abs(actual.right[bin][band] - expected.right[bin][band]);
+                reference += expected.left[bin][band] + expected.right[bin][band];
+            }
+        }
+        Require(difference <= 1e-9 + 2e-4 * reference, "Binaural time-bin distribution");
+    }
+    settings.cudaBlockSize = 256;
+    CompareStats(simulator.Run(sources, receiver, actual, settings), gpu);
+    CompareEnergy(SumEnergy(actual), energy, 1e-5, "CUDA repeat at block size 256");
+    return {gpu, energy};
+}
+
+void TestFullTrace() {
+    AcousticMaterialLibrary materials;
+    const uint32_t wall = materials.RegisterMaterial(
+        {"CUDA reflector", OctaveBands{0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f},
+         0.0f, OctaveBands(0.1f)});
+    AcousticSceneGeometry geometry;
+    geometry.AddQuad({2, -1, -1}, {2, 1, -1}, {2, 1, 1}, {2, -1, 1}, wall);
+    BVH bvh;
+    bvh.Build(geometry);
+
+    acoustics::Source beam;
+    beam.pattern = acoustics::Source::Pattern::Parallel;
+    beam.direction = {1, 0, 0};
+    beam.emitterRadius = 0.0f;
+    acoustics::Receiver receiver;
+    receiver.headCenter = {1.0f, 0, 0};
+    receiver.earRadius = 0.0625f;
+    receiver.earSpacing = 0.25f;
+    receiver.headRadius = 0.0625f;
+    acoustics::Settings settings;
+    settings.raysPerSource = 1;
+    settings.maxBounces = 1;
+    settings.maxSegmentDistance = 4.0f;
+    settings.maxDuration = 0.025f;
+    const auto reflected = CompareTrace("Parallel single-ray reflection", bvh, materials, {beam}, receiver,
+                                        settings, 1, true);
+    Require(reflected.stats.surfaceHits == 1 && reflected.stats.earHits == 4 &&
+            reflected.stats.headOcclusions == 2, "Single-ray fixture includes reflection and bilateral shadow");
+
+    settings.minEnergyFraction = 1.0f;
+    settings.russianRouletteProb = 1.0f;
+    const auto killed = CompareTrace("Russian roulette", bvh, materials, {beam}, receiver, settings, 1, true);
+    Require(killed.stats.russianRouletteKills == 1 && killed.stats.segments == 1, "Roulette terminates reflection");
+
+    const uint32_t diffuse = materials.RegisterMaterial({"CUDA diffuse", OctaveBands(0.2f), 1.0f});
+    AcousticSceneGeometry diffuseGeometry;
+    diffuseGeometry.AddQuad({2, -1, -1}, {2, 1, -1}, {2, 1, 1}, {2, -1, 1}, diffuse);
+    BVH diffuseBvh;
+    diffuseBvh.Build(diffuseGeometry);
+    settings.minEnergyFraction = 1e-6f;
+    settings.russianRouletteProb = 0.1f;
+    const auto scattered = CompareTrace("Deterministic diffuse reflection", diffuseBvh, materials, {beam},
+                                         receiver, settings, 1, true);
+    Require(scattered.stats.segments == 2 && scattered.stats.surfaceHits == 1, "Diffuse path continued");
+
+    const BVH empty;
+    acoustics::Source omni, cone;
+    cone.pattern = acoustics::Source::Pattern::Cone;
+    cone.direction = beam.direction;
+    cone.coneInnerAngleDeg = 1.0f;
+    cone.coneOuterAngleDeg = 2.0f;
+    acoustics::Source muted = omni;
+    muted.power = OctaveBands::Zero();
+    settings.raysPerSource = 8192;
+    settings.maxBounces = 0;
+    settings.russianRouletteProb = 0.1f;
+    settings.minEnergyFraction = 1e-6f;
+    const auto combined = CompareTrace("Omni, Cone and Parallel in empty BVH", empty, materials,
+        {omni, muted, cone, beam}, receiver, settings, 3, false);
+    Require(combined.stats.emitted == 3 * settings.raysPerSource &&
+            combined.stats.surfaceHits == 0 && combined.stats.earHits > 0, "Multiple-source fixture coverage");
+
+    // Exercise the CPU direct deposit and suppression of the Omni bounce-zero Monte Carlo contribution.
+    settings.enableDirectSound = true;
+    const auto direct = CompareTrace("Unobstructed deterministic direct", empty, materials,
+                                      {omni}, receiver, settings, 1, false);
+    Require(direct.stats.earHits == 0 && direct.energy[0][0] > 0.0 && direct.energy[1][0] > 0.0,
+            "Direct sound deposited once in each ear");
+    receiver.headCenter = {3.0f, 0, 0};
+    const auto blocked = CompareTrace("Obstructed deterministic direct", bvh, materials,
+                                       {omni}, receiver, settings, 1, false);
+    Require(blocked.energy[0][0] == 0.0 && blocked.energy[1][0] == 0.0, "Wall occludes both ears");
+}
+
 } // namespace
 
 int main() {
@@ -278,6 +443,7 @@ int main() {
         std::cout << "CUDA device 0: " << properties.name << " (sm_" << properties.major << properties.minor
                   << "). Launching GPU primitive probes." << std::endl;
         TestPrimitives();
+        TestFullTrace();
         std::cout << "PASS: CUDA kernels executed on device 0 and matched CPU references.\n";
         return 0;
     } catch (const std::exception& error) {

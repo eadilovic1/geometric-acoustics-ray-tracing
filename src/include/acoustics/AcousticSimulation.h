@@ -229,6 +229,8 @@ bool enableDirectSound = false;
     /// The original Serial, SSE2 and AVX2 paths stay in place while this is false.
     bool enableOpenMP = false;
 
+    uint32_t cudaBlockSize = 128;
+
     /// Worker count for enableOpenMP. 0 uses omp_get_max_threads().
     int numThreads = 0;
 
@@ -301,6 +303,16 @@ struct RayDebugSegment {
 };
 
 
+struct CudaTraceTimings {
+    double preparationMs = 0.0;
+    double h2dMs = 0.0;
+    double kernelMs = 0.0;
+    double d2hMs = 0.0;
+    double conversionMs = 0.0;
+    double directSoundMs = 0.0;
+    uint32_t kernelLaunches = 0;
+};
+
 // Glavna klasa akusticke simulacije
 class Simulator {
 public:
@@ -323,12 +335,15 @@ public:
     /// Team size observed by the most recent Run. Always 1 when OpenMP is off.
     [[nodiscard]] int LastActiveThreads() const noexcept { return lastActiveThreads_; }
 
+    [[nodiscard]] CudaTraceTimings LastCudaTimings() const noexcept { return lastCudaTimings_; }
+
 private:
     const BVH& bvh_;
 
     const AcousticMaterialLibrary& materials_;
 
     mutable int lastActiveThreads_ = 1;
+    mutable CudaTraceTimings lastCudaTimings_{};
 };
 
 /// Stateless, thread-safe SSE2 worker tracing rays [beginRay, endRay) for one source.
