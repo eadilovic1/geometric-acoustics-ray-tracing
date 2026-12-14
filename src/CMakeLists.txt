@@ -151,6 +151,28 @@ target_compile_definitions(AcousticsValidationTests PRIVATE
     PRS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../assets"
 )
 
+if(ACOUSTICS_ENABLE_CUDA)
+    set(acoustics_cuda_dir opengl/acoustics/cuda)
+    target_sources(${PROJECT_NAME} PRIVATE
+        ${acoustics_cuda_dir}/CudaScene.cpp
+    )
+    target_link_libraries(${PROJECT_NAME} PRIVATE CUDA::cudart)
+
+    add_executable(AcousticsCudaTests
+        ${acoustics_cuda_dir}/AcousticsCudaTests.cpp
+        ${acoustics_cuda_dir}/CudaPrimitiveProbe.cu
+    )
+    set_target_properties(AcousticsCudaTests PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED YES
+        CUDA_RUNTIME_LIBRARY Shared
+    )
+    target_compile_options(AcousticsCudaTests PRIVATE
+        "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>"
+    )
+    target_link_libraries(AcousticsCudaTests PRIVATE ${PROJECT_NAME} CUDA::cudart)
+endif()
+
 add_executable(AuralizationDemo
     opengl/acoustics/AuralizationDemo.cpp
 )
@@ -200,7 +222,7 @@ endif()
 option(ACOUSTICS_ENABLE_OPENMP "Enable optional OpenMP ray tracing" OFF)
 
 if(ACOUSTICS_ENABLE_OPENMP)
-    find_package(OpenMP REQUIRED)
+    find_package(OpenMP REQUIRED COMPONENTS CXX)
     target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
     target_compile_definitions(${PROJECT_NAME} PUBLIC ACOUSTICS_HAS_OPENMP=1)
     message(STATUS "OpenMP ray tracing enabled (${OpenMP_CXX_FLAGS})")
