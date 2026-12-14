@@ -2,6 +2,7 @@
 
 #include "acoustics/BVH.h"
 #include "acoustics/SimdMath.h"
+#include "acoustics/SimdProfile.h"
 
 #include <algorithm>
 #include <bit>
@@ -18,7 +19,7 @@ inline namespace baseline_isa {
 
 #if ACOUSTICS_HAS_SSE2
 
-template <bool AnyHit>
+template <bool AnyHit, bool RecordBarycentrics = true>
 [[nodiscard]] inline bool IntersectTrianglePacket4Impl(
     const TrianglePacket4& pkt,
     const acoustics::simd::Float4& ox,
@@ -31,6 +32,7 @@ template <bool AnyHit>
     float& closestDistance,
     AcousticHit* closestHit
 ) {
+    ACOUSTICS_PROFILE_ADD(trianglePackets, 1);
     using acoustics::simd::Blend;
     using acoustics::simd::Float4;
     using acoustics::simd::MoveMask;
@@ -119,16 +121,17 @@ template <bool AnyHit>
 
         const float minDistHit = std::min(closestDistance, _mm_cvtss_f32(minAll));
 
-        alignas(16) float uArr[4], vArr[4], invDetArr[4];
-        uNum.Store(uArr);
-        vNum.Store(vArr);
-        invAbsDet.Store(invDetArr);
-
+        if constexpr (RecordBarycentrics) {
+            alignas(16) float uArr[4], vArr[4], invDetArr[4];
+            uNum.Store(uArr);
+            vNum.Store(vArr);
+            invAbsDet.Store(invDetArr);
+            closestHit->u = uArr[winner] * invDetArr[winner];
+            closestHit->v = vArr[winner] * invDetArr[winner];
+            closestHit->triangleIndex = pkt.originalTriIndex[winner];
+        }
         closestDistance = minDistHit;
         closestHit->distance = minDistHit;
-        closestHit->u = uArr[winner] * invDetArr[winner];
-        closestHit->v = vArr[winner] * invDetArr[winner];
-        closestHit->triangleIndex = pkt.originalTriIndex[winner];
         closestHit->materialId = pkt.materialId[winner];
         closestHit->normal = glm::vec3(pkt.nx[winner], pkt.ny[winner], pkt.nz[winner]);
         return true;
@@ -147,6 +150,7 @@ template <bool AnyHit>
     const acoustics::simd::Float4& tMaxVec,
     float* outTNear4
 ) {
+    ACOUSTICS_PROFILE_ADD(nodes, 1);
     using acoustics::simd::AndNot;
     using acoustics::simd::Float4;
     using acoustics::simd::Max;
@@ -198,7 +202,7 @@ inline void SortStackDescending4(BVH4StackItem* items, int count) {
     }
 }
 
-template <bool AnyHit>
+template <bool AnyHit, bool RecordBarycentrics = true>
 [[nodiscard]] inline bool TestBVH4LeafRef(
     uint32_t ref,
     const std::vector<TrianglePacket4>& packets,
@@ -214,7 +218,7 @@ template <bool AnyHit>
     AcousticHit* closestHit
 ) {
     if ((ref & 0x40000000u) != 0) {
-        return IntersectTrianglePacket4Impl<AnyHit>(
+        return IntersectTrianglePacket4Impl<AnyHit, RecordBarycentrics>(
             packets[ref & 0x3FFFFFFFu], ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, closestHit
         );
     }
@@ -222,7 +226,7 @@ template <bool AnyHit>
     const uint32_t pEnd = span.packetOffset + span.packetCount;
     bool hit = false;
     for (uint32_t p = span.packetOffset; p < pEnd; ++p) {
-        if (IntersectTrianglePacket4Impl<AnyHit>(
+        if (IntersectTrianglePacket4Impl<AnyHit, RecordBarycentrics>(
                 packets[p], ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, closestHit)) {
             if constexpr (AnyHit) {
                 return true;
@@ -233,7 +237,7 @@ template <bool AnyHit>
     return hit;
 }
 
-template <bool ComputePoint>
+template <bool ComputePoint, bool RecordBarycentrics = true>
 [[nodiscard]] inline bool IntersectBVH4Core(
     const std::vector<BVH4Node>& bvh4Nodes,
     const std::vector<TrianglePacket4>& trianglePackets,
@@ -280,7 +284,7 @@ template <bool ComputePoint>
                     curNodeIdx = ref;
                     continue;
                 }
-                (void)TestBVH4LeafRef<false>(
+                (void)TestBVH4LeafRef<false, RecordBarycentrics>(
                     ref, trianglePackets, multiPacketLeaves,
                     ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
                 );
@@ -304,7 +308,7 @@ template <bool ComputePoint>
                     curNodeIdx = nearestRef;
                     continue;
                 }
-                (void)TestBVH4LeafRef<false>(
+                (void)TestBVH4LeafRef<false, RecordBarycentrics>(
                     nearestRef, trianglePackets, multiPacketLeaves,
                     ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
                 );
@@ -323,7 +327,7 @@ template <bool ComputePoint>
                 foundInterior = true;
                 break;
             }
-            (void)TestBVH4LeafRef<false>(
+            (void)TestBVH4LeafRef<false, RecordBarycentrics>(
                 item.nodeIdx, trianglePackets, multiPacketLeaves,
                 ox, oy, oz, dx, dy, dz, tMinVec, closestDistance, &closestHit
             );
