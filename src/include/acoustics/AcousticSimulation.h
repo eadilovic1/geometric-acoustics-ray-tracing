@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <random>
+#include <memory>
 #include <vector>
 
 class Camera;
@@ -178,6 +179,9 @@ struct AirConditions {
 /// Dynamic and guided schedule fixed-size blocks (default 256 rays).
 enum class Sse2TraceMode { Original, Acoustic, Geometry, Optimized, Packet };
 
+enum class CudaTraversal { Bvh, Direct, Auto };
+namespace cuda { struct Resources; }
+
 enum class WorkSchedule {
     Static,
     Dynamic,
@@ -228,6 +232,24 @@ bool enableDirectSound = false;
     /// When true and OpenMP is compiled in, rays are distributed across workers.
     /// The original Serial, SSE2 and AVX2 paths stay in place while this is false.
     bool enableOpenMP = false;
+
+    uint32_t cudaBlockSize = 128;
+    CudaTraversal cudaTraversal = CudaTraversal::Bvh;
+    uint32_t cudaDirectTriangleLimit = 12;
+    bool cudaCacheScene = false;
+    bool cudaReuseBuffers = false;
+    bool cudaTrimOutput = false;
+
+    static constexpr uint32_t OptimizedCudaBlockSize = 128;
+    static constexpr uint32_t OptimizedCudaDirectTriangleLimit = 48;
+
+    /// Apply the measured CUDA preset without changing the selected backend.
+    void UseOptimizedCuda() noexcept {
+        cudaBlockSize = OptimizedCudaBlockSize;
+        cudaDirectTriangleLimit = OptimizedCudaDirectTriangleLimit;
+        cudaTraversal = CudaTraversal::Auto;
+        cudaCacheScene = cudaReuseBuffers = cudaTrimOutput = true;
+    }
 
     /// Worker count for enableOpenMP. 0 uses omp_get_max_threads().
     int numThreads = 0;
@@ -301,6 +323,22 @@ struct RayDebugSegment {
 };
 
 
+struct CudaTraceTimings {
+    double preparationMs = 0.0;
+    double h2dMs = 0.0;
+    double kernelMs = 0.0;
+    double d2hMs = 0.0;
+    double conversionMs = 0.0;
+    double directSoundMs = 0.0;
+    uint32_t kernelLaunches = 0;
+    uint32_t runAllocations = 0;
+    uint64_t h2dBytes = 0;
+    uint64_t d2hBytes = 0;
+    bool uploadedGeometry = false;
+    bool uploadedMaterials = false;
+    bool usedDirect = false;
+};
+
 // Glavna klasa akusticke simulacije
 class Simulator {
 public:
@@ -323,12 +361,18 @@ public:
     /// Team size observed by the most recent Run. Always 1 when OpenMP is off.
     [[nodiscard]] int LastActiveThreads() const noexcept { return lastActiveThreads_; }
 
+    [[nodiscard]] CudaTraceTimings LastCudaTimings() const noexcept { return lastCudaTimings_; }
+    /// Drop resident resources between benchmark runs or when retiring a scene.
+    void ResetCudaResources() const noexcept { cudaResources_.reset(); }
+
 private:
     const BVH& bvh_;
 
     const AcousticMaterialLibrary& materials_;
 
     mutable int lastActiveThreads_ = 1;
+    mutable CudaTraceTimings lastCudaTimings_{};
+    mutable std::shared_ptr<cuda::Resources> cudaResources_;
 };
 
 /// Stateless, thread-safe SSE2 worker tracing rays [beginRay, endRay) for one source.

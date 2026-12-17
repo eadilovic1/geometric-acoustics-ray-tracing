@@ -6,10 +6,13 @@
 #include <glad/glad.h>
 #include <spdlog/spdlog.h>
 #include <cassert>
+#include <atomic>
 #include <vector>
 
 namespace
 {
+
+std::atomic<uint64_t> nextCpuGeometryId{1};
 
 AABB ComputeVertexBounds(const std::vector<VertexPNT>& vertices)
 {
@@ -52,6 +55,7 @@ struct Mesh::Impl {
     uint32_t             indexCount  = 0;
     std::string          name;
 
+    const uint64_t cpuGeometryId = nextCpuGeometryId.fetch_add(1, std::memory_order_relaxed);
     std::vector<VertexPNT> cpuVertices;
     std::vector<uint32_t>  cpuIndices;
 
@@ -247,6 +251,10 @@ const std::vector<VertexPNT>& Mesh::GetCpuVertices() const {
 const std::vector<uint32_t>& Mesh::GetCpuIndices() const {
     static const std::vector<uint32_t> s_empty;
     return m_impl ? m_impl->cpuIndices : s_empty;
+}
+
+uint64_t Mesh::CpuGeometryId() const noexcept {
+    return m_impl ? m_impl->cpuGeometryId : 0;
 }
 
 bool Mesh::HasCpuGeometry() const {

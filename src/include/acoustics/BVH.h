@@ -1,5 +1,7 @@
 #pragma once
 
+#include "acoustics/ContentRevision.h"
+
 #include "core/AABB.h"
 #include "acoustics/AcousticRay.h"
 #include "acoustics/AcousticGeometry.h"
@@ -109,6 +111,7 @@ public:
     [[nodiscard]] AABB GetBounds() const { return m_nodes.empty() ? AABB::Empty() : m_nodes[0].bounds; }
 
     /// Statistics
+    [[nodiscard]] uint64_t Revision() const noexcept { return revision_.Value(); }
     [[nodiscard]] size_t GetNodeCount() const { return m_nodes.size(); }
     [[nodiscard]] size_t GetTriangleCount() const { return m_triangles.size(); }
     [[nodiscard]] size_t GetLeafCount() const;
@@ -150,6 +153,7 @@ private:
     uint32_t ConvertBinaryNodeToBVH4(uint32_t binIdx);
     void PackTrianglePackets();
 
+    acoustics::ContentRevision revision_;
     std::vector<BVHNode> m_nodes;
     std::vector<AcousticTriangle> m_triangles;
     /// First TrianglePacket4 of each binary node. Valid for leaves; zero for interior nodes.

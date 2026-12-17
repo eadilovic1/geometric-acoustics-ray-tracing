@@ -50,6 +50,8 @@ public:
     [[nodiscard]] const std::vector<VertexPNT>& GetCpuVertices() const;
     [[nodiscard]] const std::vector<uint32_t>&  GetCpuIndices() const;
     [[nodiscard]] bool                          HasCpuGeometry() const;
+    /// Identifies the immutable CPU mesh data, including when moved between Mesh objects.
+    [[nodiscard]] uint64_t CpuGeometryId() const noexcept;
 
 private:
     struct Impl;

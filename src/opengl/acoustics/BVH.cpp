@@ -73,6 +73,7 @@ template <bool AnyHit>
 } // namespace
 
 void BVH::Clear() {
+    revision_.Advance();
     m_nodes.clear();
     m_triangles.clear();
     m_leafPacketOffset.clear();

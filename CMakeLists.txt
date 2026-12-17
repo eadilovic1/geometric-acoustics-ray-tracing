@@ -3,6 +3,20 @@ project(ForwardRendererProject)
 
 set(CMAKE_CXX_STANDARD 20)
 
+option(ACOUSTICS_ENABLE_CUDA "Build the optional CUDA acoustics backend" OFF)
+if(ACOUSTICS_ENABLE_CUDA)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 75 CACHE STRING "CUDA target architectures")
+    endif()
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(NOT CMAKE_CUDA_COMPILER)
+        message(FATAL_ERROR "ACOUSTICS_ENABLE_CUDA requires nvcc and a supported CUDA host compiler")
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit 13.0 REQUIRED)
+endif()
+
 set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/_deps")
 include(FetchContent)
 

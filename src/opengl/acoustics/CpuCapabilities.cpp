@@ -86,6 +86,8 @@ bool CpuSupportsAvx2AndFma() noexcept {
 
 ExecutionBackend ResolveExecutionBackend(ExecutionBackend requested) noexcept {
     switch (requested) {
+        case ExecutionBackend::Cuda:
+            return ExecutionBackend::Cuda;
         case ExecutionBackend::Serial:
             return ExecutionBackend::Serial;
         case ExecutionBackend::Sse2:
@@ -110,6 +112,7 @@ const char* ExecutionBackendName(ExecutionBackend backend) noexcept {
         case ExecutionBackend::Serial: return "Serial";
         case ExecutionBackend::Sse2:   return "SSE2";
         case ExecutionBackend::Avx2:   return "AVX2";
+        case ExecutionBackend::Cuda:   return "CUDA";
         default:                       return "Unknown";
     }
 }

@@ -9,10 +9,12 @@
 #include "core/Primitives.h"
 #include "core/Renderer.h"
 #include "core/MouseInput.h"
+#include "core/Mesh.h"
 #include "core/ShaderProgram.h"
 #include "scene/Scene.h"
 #include "scene/LightEnvironment.h"
 #include "scene/FrameSubmission.h"
+#include "scene/VisibilityCulling.h"
 #include "core/Material.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -307,7 +309,8 @@ void RendererUI::Draw(int fbW, int fbH,
         m_acousticRun.reset();
         m_acousticError.clear();
         ResetAcousticAudio();
-        m_bvhCachedScene = nullptr;
+        m_acousticSimulator.reset();
+        m_cachedAcousticInputs.clear();
         m_cachedAcousticGeometry.reset();
         m_cachedAcousticBvh.reset();
     }
@@ -1584,27 +1587,44 @@ bool RendererUI::EnsureDryAudioLoaded() {
     return false;
 }
 
-void RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, bool updateAudio) {
+bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame) {
     if (!frame.camera) {
         m_acousticError = "The scene has no listener camera.";
-        return;
+        return false;
     }
     const int enabledLights = frame.lights.ActiveLightCount();
     if (enabledLights == 0) {
         m_acousticError = "Enable a scene light to use it as a sound source.";
-        return;
+        return false;
     }
 
-    if (m_bvhCachedScene != &scene || !m_cachedAcousticBvh) {
-        m_cachedAcousticGeometry = std::make_unique<AcousticSceneGeometry>();
-        m_cachedAcousticGeometry->ExtractFromScene(scene);
-        if (m_cachedAcousticGeometry->IsEmpty()) {
-            m_acousticError = "This scene has no CPU mesh triangles for acoustic simulation.";
-            return;
+    const auto& materials = AcousticMaterialLibrary::Instance();
+    if (!m_cachedAcousticBvh) m_cachedAcousticBvh = std::make_unique<BVH>();
+    if (!m_acousticSimulator) {
+        m_acousticSimulator = std::make_unique<acoustics::Simulator>(*m_cachedAcousticBvh, materials);
+    }
+
+    std::vector<AcousticMeshInput> inputs;
+    inputs.reserve(scene.GetObjects().size());
+    for (const auto& item : scene.GetObjects()) {
+        if (item.meshMulti && item.subMeshIndex < item.meshMulti->SubMeshCount()) {
+            inputs.push_back({item.meshMulti->CpuGeometryId(), item.subMeshIndex, item.acousticMaterialId,
+                              BuildRenderItemModelMatrix(item)});
         }
-        m_cachedAcousticBvh = std::make_unique<BVH>();
-        m_cachedAcousticBvh->Build(*m_cachedAcousticGeometry);
-        m_bvhCachedScene = &scene;
+    }
+    if (!m_cachedAcousticGeometry || inputs != m_cachedAcousticInputs) {
+        // Mark the old snapshot invalid before rebuilding, so an exception can be retried.
+        m_cachedAcousticGeometry.reset();
+        auto geometry = std::make_unique<AcousticSceneGeometry>();
+        geometry->ExtractFromScene(scene);
+        m_cachedAcousticBvh->Build(*geometry);
+        m_cachedAcousticInputs = std::move(inputs);
+        m_cachedAcousticGeometry = std::move(geometry);
+        if (m_cachedAcousticGeometry->IsEmpty()) m_acousticSimulator->ResetCudaResources();
+    }
+    if (m_cachedAcousticGeometry->IsEmpty()) {
+        m_acousticError = "This scene has no CPU mesh triangles for acoustic simulation.";
+        return false;
     }
 
     const AABB &bounds = m_cachedAcousticGeometry->GetBounds();
@@ -1617,7 +1637,7 @@ void RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
     });
     if (sources.empty()) {
         m_acousticError = "Set a positive intensity on an enabled scene light.";
-        return;
+        return false;
     }
 
     for (auto &source : sources) {
@@ -1625,18 +1645,17 @@ void RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
             source.position -= source.direction * (source.emitterRadius + m_acousticSettings.rayOffset);
     }
 
-    const auto &materials = AcousticMaterialLibrary::Instance();
-    const acoustics::Simulator simulator(*m_cachedAcousticBvh, materials);
     auto runSettings = m_acousticSettings;
+    if (runSettings.backend == acoustics::ExecutionBackend::Cuda) runSettings.UseOptimizedCuda();
     runSettings.SetAirConditions(m_acousticAir);
 
     AcousticRun run{m_acousticReceiver, acoustics::Echogram(runSettings.maxDuration), {},
                     m_cachedAcousticGeometry->GetTriangleCount(), m_acousticAir, runSettings.speedOfSound};
     const auto traceStart = std::chrono::steady_clock::now();
-    run.stats = simulator.Run(sources, run.listener, run.echogram, runSettings, &run.debugSegments);
+    run.stats = m_acousticSimulator->Run(sources, run.listener, run.echogram, runSettings, &run.debugSegments);
     run.traceMilliseconds = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - traceStart).count();
-    run.activeThreads = simulator.LastActiveThreads();
+    run.activeThreads = m_acousticSimulator->LastActiveThreads();
     run.resolvedBackend = acoustics::ResolveExecutionBackend(runSettings.backend);
     run.metrics = acoustics::RoomMetrics::Compute(run.echogram);
     run.enclosedVolume = scene.GetEnclosedAcousticVolume();
@@ -1651,11 +1670,7 @@ void RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
     m_acousticRun = std::move(run);
     m_acousticError.clear();
 
-    if (updateAudio) {
-        EnsureDryAudioLoaded();
-        if (m_acousticLoadedDry)
-            PlayAcousticResponse(*m_acousticLoadedDry);
-    }
+    return true;
 }
 
 void RendererUI::PlayAcousticResponse(const acoustics::MonoAudio &dry) {
@@ -1864,11 +1879,12 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::TextColored(Pal::TextMid, "Air pressure: 101.325 kPa (fixed)");
 
         int backendIndex = static_cast<int>(settings.backend);
-        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2"};
+        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2", "CUDA"};
         if (ImGui::Combo("Backend", &backendIndex, backendNames, IM_ARRAYSIZE(backendNames)))
             settings.backend = static_cast<acoustics::ExecutionBackend>(backendIndex);
 
 #if defined(ACOUSTICS_HAS_OPENMP)
+        ImGui::BeginDisabled(settings.backend == acoustics::ExecutionBackend::Cuda);
         ImGui::Checkbox("OpenMP", &settings.enableOpenMP);
         ImGui::BeginDisabled(!settings.enableOpenMP);
         ImGui::SetNextItemWidth(buttonWidth * 0.5f);
@@ -1881,6 +1897,7 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
             settings.workSchedule = static_cast<acoustics::WorkSchedule>(scheduleIndex);
         ImGui::EndDisabled();
         ImGui::TextColored(Pal::TextDim, "Threads 0 uses the OpenMP default team size.");
+        ImGui::EndDisabled();
 #else
         ImGui::BeginDisabled();
         bool openMpUnavailable = false;
@@ -1891,7 +1908,7 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
 
         if (ImGui::Button("Run Simulation", ImVec2(buttonWidth, 0))) {
             try {
-                ExecuteAcousticSimulation(scene, frame, false);
+                ExecuteAcousticSimulation(scene, frame);
             } catch (const std::exception &error) {
                 m_acousticError = error.what();
             }
@@ -1941,8 +1958,11 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         if (ImGui::Button("Simulate & Play (P)") || pressedP) {
             try {
                 if (EnsureDryAudioLoaded() && m_acousticLoadedDry) {
-                    ExecuteAcousticSimulation(scene, frame, false);
-                    PlayAcousticResponse(*m_acousticLoadedDry);
+                    if (ExecuteAcousticSimulation(scene, frame)) {
+                        PlayAcousticResponse(*m_acousticLoadedDry);
+                    } else {
+                        m_acousticAudioMessage = m_acousticError;
+                    }
                 }
             } catch (const std::exception &error) {
                 m_acousticAudioMessage = error.what();
@@ -1954,8 +1974,11 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         if (ImGui::Button("Replay (Current Pos)")) {
             try {
                 if (EnsureDryAudioLoaded() && m_acousticLoadedDry) {
-                    ExecuteAcousticSimulation(scene, frame, false);
-                    PlayAcousticResponse(*m_acousticLoadedDry);
+                    if (ExecuteAcousticSimulation(scene, frame)) {
+                        PlayAcousticResponse(*m_acousticLoadedDry);
+                    } else {
+                        m_acousticAudioMessage = m_acousticError;
+                    }
                 } else if (m_acousticWet) {
                     m_acousticAudioMessage = acoustics::AudioEngine::PlayStereo(*m_acousticWet).message;
                 }
@@ -2015,8 +2038,12 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Indent();
         ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextMid);
         ImGui::Text("Simulation: %.1f ms", run.traceMilliseconds);
-        ImGui::Text("Backend: %s    Threads: %d",
-                    acoustics::ExecutionBackendName(run.resolvedBackend), run.activeThreads);
+        if (run.resolvedBackend == acoustics::ExecutionBackend::Cuda) {
+            ImGui::TextUnformatted("Backend: CUDA");
+        } else {
+            ImGui::Text("Backend: %s    Threads: %d",
+                        acoustics::ExecutionBackendName(run.resolvedBackend), run.activeThreads);
+        }
         ImGui::Text("Triangles: %s", FormatCompact(run.triangleCount).c_str());
         ImGui::Text("Rays: %s    Ear hits: %s (L: %s, R: %s)",
                     FormatCompact(run.stats.emitted).c_str(),
