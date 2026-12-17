@@ -402,11 +402,6 @@ void AudioEngine::StopPlayback() {
 
 PlaybackResult AudioEngine::PlayWavFile(const std::filesystem::path& path) {
     PlaybackResult result;
-#if !defined(_WIN32)
-    result.status = PlaybackStatus::Unavailable;
-    result.message = "WinMM PlaySound postoji samo na Windows platformi. miniaudio nije dodan.";
-    return result;
-#else
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error)) {
         result.status = PlaybackStatus::Failed;
@@ -414,6 +409,11 @@ PlaybackResult AudioEngine::PlayWavFile(const std::filesystem::path& path) {
         return result;
     }
 
+#if !defined(_WIN32)
+    result.status = PlaybackStatus::Unavailable;
+    result.message = "WinMM PlaySound postoji samo na Windows platformi. miniaudio nije dodan.";
+    return result;
+#else
     StopPlayback();
     const BOOL started = PlaySoundW(
         path.c_str(),

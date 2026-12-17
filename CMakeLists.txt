@@ -122,5 +122,7 @@ if(NOT TARGET tinyddsloader)
     target_include_directories(tinyddsloader INTERFACE ${tinyddsloader_SOURCE_DIR})
 endif()
 
+enable_testing()
+
 add_subdirectory(src)
 add_subdirectory(test-app)

@@ -351,6 +351,28 @@ void TestImpulseResponseContract() {
     empty.left.clear();
     empty.right.clear();
     Expect(!acoustics::AudioEngine::SynthesizeImpulseResponse(empty).ok, "empty echogram is rejected");
+
+    // Octave-band energy balance: equal echogram energy in 125 Hz and 8 kHz bands
+    // should produce comparable synthesized output energy (within 1.5 dB).
+    auto bandEnergy = [&](std::size_t bandIndex) {
+        auto bandEcho = MakeEchogram(0.5f, 48000.0f);
+        for (std::size_t n = 0; n < bandEcho.BinCount(); ++n) {
+            bandEcho.left[n] = OctaveBands(0.0f);
+            bandEcho.right[n] = OctaveBands(0.0f);
+            bandEcho.left[n][bandIndex] = 0.02f;
+            bandEcho.right[n][bandIndex] = 0.02f;
+        }
+        acoustics::AudioEngine::SynthOptions rawOpts;
+        rawOpts.peakNormalize = false;
+        const auto res = acoustics::AudioEngine::SynthesizeImpulseResponse(bandEcho, rawOpts);
+        double sumSq = 0.0;
+        for (float s : res.audio.left) sumSq += static_cast<double>(s) * static_cast<double>(s);
+        return sumSq;
+    };
+    const double e125 = bandEnergy(0);
+    const double e8k = bandEnergy(6);
+    const double diffDb = (e125 > 0.0 && e8k > 0.0) ? 10.0 * std::log10(e8k / e125) : 999.0;
+    Expect(std::abs(diffDb) < 1.5, "octave synthesis keeps 125 Hz and 8 kHz energy balanced within 1.5 dB");
 }
 
 std::vector<float> NaiveConvolve(const std::vector<float>& input, const std::vector<float>& impulse) {
@@ -580,11 +602,11 @@ void TestWavRoundTrip(const std::filesystem::path& directory) {
 
 void TestLateSpikeAndFewRays() {
     auto echogram = MakeEchogram(2.0f, 48000.0f);
-    echogram.left[10] = OctaveBands(1.0f);
-    echogram.right[10] = OctaveBands(1.0f);
+    echogram.left[10] = OctaveBands(0.25f);
+    echogram.right[10] = OctaveBands(0.25f);
     constexpr std::size_t kLate = 48000 * 2 - 10;
-    echogram.left[kLate] = OctaveBands(0.01f);
-    echogram.right[kLate] = OctaveBands(0.01f);
+    echogram.left[kLate] = OctaveBands(0.0025f);
+    echogram.right[kLate] = OctaveBands(0.0025f);
 
     acoustics::AudioEngine::SynthOptions raw;
     raw.peakNormalize = false;

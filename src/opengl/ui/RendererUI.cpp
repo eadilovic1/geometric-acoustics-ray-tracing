@@ -1861,9 +1861,16 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         const float buttonWidth = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().IndentSpacing;
         constexpr uint32_t minRays = 1000;
         constexpr uint32_t maxRays = 250000;
+        constexpr uint32_t minBounces = 50;
+        constexpr uint32_t maxBouncesLimit = 500;
         ImGui::PushItemWidth(buttonWidth * 0.5f);
         ImGui::SliderScalar("Rays per source", ImGuiDataType_U32, &settings.raysPerSource,
                             &minRays, &maxRays, "%u", clamp | ImGuiSliderFlags_Logarithmic);
+        if (ImGui::SliderScalar("Max bounces", ImGuiDataType_U32, &settings.maxBounces,
+                                &minBounces, &maxBouncesLimit, "%u", clamp)) {
+            if (m_acousticDisplayedBounces > settings.maxBounces)
+                m_acousticDisplayedBounces = settings.maxBounces;
+        }
         ImGui::SliderFloat("Max duration (s)", &settings.maxDuration, 0.1f, 5.0f, "%.2f", clamp);
         float thresholdDb = 10.0f * std::log10(settings.minEnergyFraction);
         if (ImGui::SliderFloat("Energy threshold (dB)", &thresholdDb, -90.0f, -20.0f, "%.0f", clamp)) {
