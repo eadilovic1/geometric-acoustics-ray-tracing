@@ -57,14 +57,6 @@ void Basis(const glm::vec3& n, glm::vec3& t, glm::vec3& b) {
 /// Fibonaccijeva sferna spirala za tačkasti svesmjerni izvor (PointLight).
 /// Garantuje egzaktno uniformnu, determinističku i nisko-diskrepantnu raspodjelu smjerova po sferi
 /// bez polarnog grupisanja (prema formuli iz plana 3.1 i odjeljka 8.3 u PRS_Projekat.pdf).
-glm::vec3 SampleFibonacciSphere(uint32_t i, uint32_t N) {
-    const float kGoldenRatio = 1.0f + std::sqrt(5.0f); // 1 + sqrt(5)
-    const float z = 1.0f - (2.0f * (static_cast<float>(i) + 0.5f)) / static_cast<float>(N);
-    const float sinTheta = std::sqrt(std::max(0.0f, 1.0f - z * z));
-    const float phi = glm::pi<float>() * kGoldenRatio * static_cast<float>(i);
-    return glm::vec3(sinTheta * std::cos(phi), sinTheta * std::sin(phi), z);
-}
-
 glm::vec3 SampleFibonacciSphereAccurate(uint32_t i, uint32_t N) {
     constexpr double kGoldenRatioHalf = 1.6180339887498948482045868343656;
     constexpr double kTwoPi = 6.283185307179586476925286766559;
@@ -1106,9 +1098,7 @@ void TraceScalarRange(
         OctaveBands rayEnergy = rayInitialEnergy;
 
         if (source.pattern == Source::Pattern::Omni) {
-            rayDirection = cfg.matchSimdOmniEmission
-                ? SampleFibonacciSphereAccurate(i, cfg.raysPerSource)
-                : SampleFibonacciSphere(i, cfg.raysPerSource);
+            rayDirection = SampleFibonacciSphereAccurate(i, cfg.raysPerSource);
         } else if (source.pattern == Source::Pattern::Cone) {
             float falloff = 1.0f;
             rayDirection = SampleSpotConeWithRng(source, [&]() { return rng.NextFloat(); }, falloff);

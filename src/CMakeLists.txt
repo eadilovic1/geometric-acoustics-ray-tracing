@@ -142,6 +142,7 @@ add_executable(AcousticsStepTests
     opengl/acoustics/AcousticsStepTests.cpp
 )
 target_link_libraries(AcousticsStepTests PRIVATE ${PROJECT_NAME})
+add_test(NAME AcousticsStepTests COMMAND AcousticsStepTests)
 
 add_executable(AcousticsValidationTests
     opengl/acoustics/AcousticsValidationTests.cpp
@@ -150,6 +151,7 @@ target_link_libraries(AcousticsValidationTests PRIVATE ${PROJECT_NAME})
 target_compile_definitions(AcousticsValidationTests PRIVATE
     PRS_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../assets"
 )
+add_test(NAME AcousticsValidationTests COMMAND AcousticsValidationTests)
 
 if(ACOUSTICS_ENABLE_CUDA)
     set(acoustics_cuda_dir opengl/acoustics/cuda)
@@ -178,6 +180,7 @@ if(ACOUSTICS_ENABLE_CUDA)
         "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>"
     )
     target_link_libraries(AcousticsCudaTests PRIVATE ${PROJECT_NAME} CUDA::cudart)
+    add_test(NAME AcousticsCudaTests COMMAND AcousticsCudaTests)
 endif()
 
 add_executable(AuralizationDemo

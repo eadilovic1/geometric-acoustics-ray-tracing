@@ -51,6 +51,20 @@ bool ChannelFinite(const std::vector<float>& samples) {
     return true;
 }
 
+double BandNoiseNorm(float sampleRate, float centerHz) {
+    ButterworthBandpass probe(sampleRate, centerHz);
+    if (!probe.IsValid()) return 1.0;
+
+    constexpr int kImpulseSamples = 16384;
+    double energySum = 0.0;
+    for (int n = 0; n < kImpulseSamples; ++n) {
+        const double h = static_cast<double>(probe.Process(n == 0 ? 1.0f : 0.0f));
+        energySum += h * h;
+    }
+    if (!(energySum > 0.0) || !std::isfinite(energySum)) return 1.0;
+    return 1.0 / std::sqrt(energySum);
+}
+
 void SynthesizeChannel(
     const std::vector<OctaveBands>& bins,
     float sampleRate,
@@ -69,6 +83,9 @@ void SynthesizeChannel(
         const float center = OctaveBands::Frequencies[band];
         ButterworthBandpass filter(sampleRate, center);
         if (!filter.IsValid()) continue;
+        // Kompenzacija sirine oktavnog opsega: bijeli sum ima ravnu gustinu snage po Hz,
+        // pa se svaki opseg dijeli sa sqrt(sum(h^2)) da bi ista energija u svim opsezima dala istu izlaznu energiju.
+        const double invNoiseGain = BandNoiseNorm(sampleRate, center);
 
         for (std::size_t n = 0; n < count; ++n) {
             const float energy = bins[n][band];
@@ -83,8 +100,8 @@ void SynthesizeChannel(
             const float modulated = static_cast<float>(amplitude * static_cast<double>(w));
             // 3. Filtriranje modulisanog signala kroz Butterworth propusnik 4. reda
             const float filtered = filter.Process(modulated);
-            // 4. Sabiranje po opsezima
-            accum[n] += static_cast<double>(filtered);
+            // 4. Sabiranje po opsezima uz energetsku normalizaciju filtera
+            accum[n] += static_cast<double>(filtered) * invNoiseGain;
         }
     }
 
