@@ -18,6 +18,8 @@ struct AcousticRay {
     OctaveBands energy{1.0f};                  // Energy per octave band (Watts or relative energy)
     float distanceTraveled = 0.0f;             // Total path length traversed (meters)
     uint32_t bounceCount = 0;                  // Number of surface reflections
+    bool inWall = false;                       // True while propagating inside a solid wall
+    uint32_t wallMaterialId = 0;               // Material ID of the traversed wall
 
     AcousticRay() = default;
 

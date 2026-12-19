@@ -2079,6 +2079,80 @@ void TestOpenMPRayDistribution() {
 #endif
 }
 
+void TestWallTransmissionAndThickness() {
+    auto buildWallBvh = [](float halfThick, uint32_t matId) {
+        std::vector<AcousticTriangle> tris;
+        auto addQuad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d) {
+            tris.emplace_back(a, b, c, matId);
+            tris.emplace_back(a, c, d, matId);
+        };
+        const float x0 = -halfThick, x1 = halfThick;
+        const float y0 = -3.0f, y1 = 3.0f;
+        const float z0 = -3.0f, z1 = 3.0f;
+        addQuad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}); // -X
+        addQuad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}); // +X
+        addQuad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}); // -Y
+        addQuad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}); // +Y
+        addQuad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}); // -Z
+        addQuad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}); // +Z
+        BVH bvh;
+        bvh.Build(std::move(tris));
+        return bvh;
+    };
+
+    AcousticMaterialLibrary mats;
+    const uint32_t wallMat = mats.RegisterMaterial(AcousticMaterial(
+        "TestWall",
+        OctaveBands(0.20f),
+        0.10f,
+        OctaveBands(0.20f),
+        OctaveBands(4.0f)
+    ));
+
+    acoustics::Source src;
+    src.pattern = acoustics::Source::Pattern::Omni;
+    src.position = {-1.0f, 0.0f, 0.0f};
+    src.power = OctaveBands(1.0f);
+
+    acoustics::Receiver listener;
+    listener.headCenter = {1.0f, 0.0f, 0.0f};
+    listener.forward = {-1.0f, 0.0f, 0.0f};
+    listener.right = {0.0f, 0.0f, -1.0f};
+    listener.earRadius = 0.25f;
+
+    auto runWall = [&](float thick, acoustics::ExecutionBackend backend, bool enableTrans) {
+        auto bvh = buildWallBvh(thick * 0.5f, wallMat);
+        acoustics::Settings cfg;
+        cfg.backend = backend;
+        cfg.raysPerSource = 50000u;
+        cfg.maxBounces = 4u;
+        cfg.enableDirectSound = true;
+        cfg.enableTransmission = enableTrans;
+        acoustics::Echogram echo(cfg.maxDuration);
+        acoustics::Simulator sim(bvh, mats);
+        const auto st = sim.Run({src}, listener, echo, cfg);
+        return std::pair{st, SumEchogramEnergy(echo)};
+    };
+
+    const auto [offSt, offEnergy] = runWall(0.10f, acoustics::ExecutionBackend::Serial, false);
+    Expect(offSt.transmissions == 0 && offSt.earHits == 0 && offEnergy == 0.0,
+           "Wall blocks all sound when enableTransmission is false");
+
+    for (auto backend : {acoustics::ExecutionBackend::Serial,
+                         acoustics::ExecutionBackend::Sse2,
+                         acoustics::ExecutionBackend::Avx2}) {
+        if (backend == acoustics::ExecutionBackend::Sse2 && !acoustics::CpuSupportsSse2()) continue;
+        if (backend == acoustics::ExecutionBackend::Avx2 && !acoustics::CpuSupportsAvx2AndFma()) continue;
+
+        const auto [thinSt, thinE] = runWall(0.10f, backend, true);
+        const auto [thickSt, thickE] = runWall(0.50f, backend, true);
+        Expect(thinSt.transmissions > 0 && thinSt.earHits > 0 && thinE > 0.0,
+               std::string(acoustics::ExecutionBackendName(backend)) + " transmits sound through thin wall");
+        Expect(thickE > 0.0 && thickE < thinE * 0.5,
+               std::string(acoustics::ExecutionBackendName(backend)) + " thicker wall attenuates more than thinner wall");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2114,6 +2188,7 @@ int main() {
     TestSimdRngAndAvx2RayBatch();
     TestAvx2RayRegeneration();
     TestOpenMPRayDistribution();
+    TestWallTransmissionAndThickness();
 
     std::error_code error;
     std::filesystem::remove_all(directory, error);

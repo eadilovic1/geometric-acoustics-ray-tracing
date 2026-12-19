@@ -2081,6 +2081,7 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
                            acoustics::AirConditions::MinRelativeHumidityPercent,
                            acoustics::AirConditions::MaxRelativeHumidityPercent, "%.0f", clamp);
         ImGui::PopItemWidth();
+        ImGui::Checkbox("Wall transmission", &settings.enableTransmission);
         ImGui::TextColored(Pal::TextMid, "Air pressure: 101.325 kPa (fixed)");
 
         // Unified Backend selector (CPU single-thread, CPU + OpenMP, GPU CUDA)
@@ -2411,7 +2412,9 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
                     FormatCompact(run.stats.earHits).c_str(),
                     FormatCompact(run.stats.leftEarHits).c_str(),
                     FormatCompact(run.stats.rightEarHits).c_str());
-        ImGui::Text("Segments: %s", FormatCompact(run.stats.segments).c_str());
+        ImGui::Text("Segments: %s    Transmissions: %s",
+                    FormatCompact(run.stats.segments).c_str(),
+                    FormatCompact(run.stats.transmissions).c_str());
         ImGui::Text("Echogram: %s bins at %.0f Hz",
                     FormatCompact(run.echogram.BinCount()).c_str(), run.echogram.sampleRate);
         ImGui::Text("Listener at run: %.2f, %.2f, %.2f m", position.x, position.y, position.z);

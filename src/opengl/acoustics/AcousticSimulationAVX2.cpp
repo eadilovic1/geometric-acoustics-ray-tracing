@@ -386,6 +386,8 @@ struct alignas(32) RayBatch8 {
     float distanceTraveled[8]{};
     uint32_t bounceCount[8]{};
     uint32_t activeMask = 0;
+    uint32_t inWallMask = 0;
+    uint32_t wallMatId[8]{};
 };
 
 static_assert(alignof(RayBatch8) == 32, "RayBatch8 must be 32-byte aligned");
@@ -425,11 +427,9 @@ ACOUSTICS_FORCE_INLINE uint32_t TraceDirect8(const RayBatch8& batch, const std::
     for (uint32_t m = hits; m != 0; m &= m - 1) {
         const int lane = std::countr_zero(m);
         const AcousticTriangle& triangle = triangles[winners[lane]];
-        const glm::vec3 dir(batch.dx[lane], batch.dy[lane], batch.dz[lane]);
-        const glm::vec3 normal = glm::dot(dir, triangle.normal) < 0.0f ? triangle.normal : -triangle.normal;
-        nx[lane] = normal.x;
-        ny[lane] = normal.y;
-        nz[lane] = normal.z;
+        nx[lane] = triangle.normal.x;
+        ny[lane] = triangle.normal.y;
+        nz[lane] = triangle.normal.z;
         materials[lane] = triangle.materialId;
     }
     return hits;
@@ -510,11 +510,9 @@ uint32_t TracePacketGeometry8(const RayBatch8& batch, const std::vector<Acoustic
     for (uint32_t m = hits; m != 0; m &= m - 1) {
         const int lane = std::countr_zero(m);
         const AcousticTriangle& triangle = triangles[winners[lane]];
-        const glm::vec3 dir(batch.dx[lane], batch.dy[lane], batch.dz[lane]);
-        const glm::vec3 normal = glm::dot(dir, triangle.normal) < 0.0f ? triangle.normal : -triangle.normal;
-        nx[lane] = normal.x;
-        ny[lane] = normal.y;
-        nz[lane] = normal.z;
+        nx[lane] = triangle.normal.x;
+        ny[lane] = triangle.normal.y;
+        nz[lane] = triangle.normal.z;
         materials[lane] = triangle.materialId;
     }
     return hits;
@@ -1004,17 +1002,38 @@ static void TraceRayRangeAvx2Impl(
     const SpotSourceCache spotCache = (source.pattern == Source::Pattern::Cone) ? BuildSpotCache(source) : SpotSourceCache{};
     const ParallelSourceCache parallelCache = (source.pattern == Source::Pattern::Parallel) ? BuildParallelCache(source) : ParallelSourceCache{};
 
-    // Cache reflected energy and clamped scattering per material ID for O(1) lookup.
+    // Cache reflected energy, transmission, attenuation, and scattering per material ID for O(1) lookup.
     const auto& allMats = materials.GetAllMaterials();
     const size_t matCount = allMats.size();
     std::vector<OctaveBands> matReflCache(matCount + 1);
+    std::vector<OctaveBands> matTransCache(matCount + 1);
+    std::vector<OctaveBands> matAttenCache(matCount + 1);
+    std::vector<float> matTransProbCache(matCount + 1);
     std::vector<float> matScatterCache(matCount + 1);
+    auto computeTransProb = [&](const OctaveBands& refl, const OctaveBands& trans) -> float {
+        if (!settings.enableTransmission) return 0.0f;
+        const float maxTrans = trans.MaxEnergy();
+        if (maxTrans <= 0.0f) return 0.0f;
+        const float maxRefl = refl.MaxEnergy();
+        if (maxRefl <= 0.0f) return 1.0f;
+        return std::clamp(maxTrans / (maxRefl + maxTrans), 0.05f, 0.50f);
+    };
     for (size_t i = 0; i < matCount; ++i) {
         matReflCache[i] = allMats[i].ReflectedEnergy();
+        for (int b = 0; b < 7; ++b) {
+            matTransCache[i][b] = std::max(0.0f, allMats[i].transmission[b]);
+            matAttenCache[i][b] = std::max(0.0f, allMats[i].attenuationPerMeter[b]);
+        }
+        matTransProbCache[i] = computeTransProb(matReflCache[i], matTransCache[i]);
         matScatterCache[i] = std::clamp(allMats[i].scattering, 0.0f, 1.0f);
     }
     const AcousticMaterial& fallbackMat = materials.GetMaterial(std::numeric_limits<uint32_t>::max());
     matReflCache[matCount] = fallbackMat.ReflectedEnergy();
+    for (int b = 0; b < 7; ++b) {
+        matTransCache[matCount][b] = std::max(0.0f, fallbackMat.transmission[b]);
+        matAttenCache[matCount][b] = std::max(0.0f, fallbackMat.attenuationPerMeter[b]);
+    }
+    matTransProbCache[matCount] = computeTransProb(matReflCache[matCount], matTransCache[matCount]);
     matScatterCache[matCount] = std::clamp(fallbackMat.scattering, 0.0f, 1.0f);
 
     const bool hasAirAbsorption = settings.airAbsorption.MaxEnergy() > 0.0f;
@@ -1093,6 +1112,7 @@ static void TraceRayRangeAvx2Impl(
                 Int8::Zero().Store(reinterpret_cast<int32_t*>(batch.bounceCount));
 
                 batch.activeMask = 0xFFu;
+                batch.inWallMask = 0u;
                 if (outDebugSegments) {
                     debugRayMask = 0u;
                     for (uint32_t k = 0; k < 8u; ++k) {
@@ -1155,6 +1175,7 @@ static void TraceRayRangeAvx2Impl(
 
                 rng.BlendFrom(emitRng, refillMaskI);
                 batch.activeMask |= refillBits;
+                batch.inWallMask &= ~refillBits;
                 outStats.emitted += count;
 
                 if (outDebugSegments) {
@@ -1256,7 +1277,7 @@ static void TraceRayRangeAvx2Impl(
 
         const Float8 segment8 = Float8::Load(segmentArr);
 
-        uint32_t receiverMask = batch.activeMask;
+        uint32_t receiverMask = batch.activeMask & ~batch.inWallMask;
         if (skipDirectOnBounce0) {
             const Int8 bounces = Int8::Load(reinterpret_cast<const int32_t*>(batch.bounceCount));
             const uint32_t nonZeroBounce = static_cast<uint32_t>(_mm256_movemask_ps(
@@ -1278,16 +1299,66 @@ static void TraceRayRangeAvx2Impl(
         const Float8 newDistTraveled = distTraveled + segment8;
         newDistTraveled.Store(batch.distanceTraveled);
 
+        if (batch.inWallMask != 0u) {
+            uint32_t wallIter = batch.activeMask & batch.inWallMask;
+            while (wallIter != 0u) {
+                const int lane = std::countr_zero(wallIter);
+                wallIter &= wallIter - 1u;
+                const uint32_t wId = batch.wallMatId[lane];
+                const size_t wIdx = (wId < matCount) ? static_cast<size_t>(wId) : matCount;
+                const OctaveBands& atten = matAttenCache[wIdx];
+                const float d = std::max(0.0f, segmentArr[lane]);
+                for (int b = 0; b < 7; ++b) {
+                    batch.energy[b][lane] *= std::exp(-atten[b] * d);
+                }
+            }
+        }
         if (hasAirAbsorption) {
-            AtDistance8(batch, segment8, negAir8);
+            const uint32_t airMask = batch.activeMask & ~batch.inWallMask;
+            if (airMask == batch.activeMask) {
+                AtDistance8(batch, segment8, negAir8);
+            } else if (airMask != 0u) {
+                uint32_t airIter = airMask;
+                while (airIter != 0u) {
+                    const int lane = std::countr_zero(airIter);
+                    airIter &= airIter - 1u;
+                    const float d = std::max(0.0f, segmentArr[lane]);
+                    for (int b = 0; b < 7; ++b) {
+                        batch.energy[b][lane] *= std::exp(-std::max(0.0f, settings.airAbsorption[b]) * d);
+                    }
+                }
+            }
         }
 
         const uint32_t escapedMask = batch.activeMask & ~hitMask;
         outStats.escaped += static_cast<uint64_t>(std::popcount(escapedMask));
+        batch.inWallMask &= ~escapedMask;
 
         batch.activeMask &= hitMask;
-        outStats.surfaceHits += static_cast<uint64_t>(std::popcount(batch.activeMask));
         if (batch.activeMask == 0u) {
+            continue;
+        }
+
+        // Handle rays exiting a solid wall: exit cleanly without counting a reflection bounce.
+        uint32_t exitedWallMask = 0u;
+        if ((batch.activeMask & batch.inWallMask) != 0u) {
+            uint32_t exitIter = batch.activeMask & batch.inWallMask;
+            while (exitIter != 0u) {
+                const int lane = std::countr_zero(exitIter);
+                exitIter &= exitIter - 1u;
+                batch.inWallMask &= ~(1u << lane);
+                batch.ox[lane] += batch.dx[lane] * settings.rayOffset;
+                batch.oy[lane] += batch.dy[lane] * settings.rayOffset;
+                batch.oz[lane] += batch.dz[lane] * settings.rayOffset;
+                exitedWallMask |= (1u << lane);
+            }
+        }
+
+        uint32_t bounceMask = batch.activeMask & ~exitedWallMask;
+        outStats.surfaceHits += static_cast<uint64_t>(std::popcount(bounceMask));
+        if (bounceMask == 0u) {
+            const Float8 remainingAfter = maxTotalDist8 - newDistTraveled;
+            batch.activeMask &= static_cast<uint32_t>(MoveMask(remainingAfter > Float8::Zero()));
             continue;
         }
 
@@ -1295,97 +1366,165 @@ static void TraceRayRangeAvx2Impl(
         const uint32_t underMaxBounces = static_cast<uint32_t>(_mm256_movemask_ps(
             _mm256_castsi256_ps(_mm256_cmpgt_epi32(maxBouncesVec.v, bounces.v))
         ));
-        batch.activeMask &= underMaxBounces;
-        if (batch.activeMask == 0u) {
+        batch.activeMask &= (underMaxBounces | exitedWallMask);
+        bounceMask &= underMaxBounces;
+        if (bounceMask == 0u) {
+            const Float8 remainingAfter = maxTotalDist8 - newDistTraveled;
+            batch.activeMask &= static_cast<uint32_t>(MoveMask(remainingAfter > Float8::Zero()));
             continue;
         }
 
-        // Draw a fixed set of 4 random vectors per bounce so every lane's RNG state
+        // Draw a fixed set of 5 random vectors per bounce so every lane's RNG state
         // stays 100% independent of all other lanes in the batch.
         const Float8 xiScatter = rng.NextFloat();
         const Float8 xi1 = rng.NextFloat();
         const Float8 xi2 = rng.NextFloat();
         const Float8 xiRR = rng.NextFloat();
+        const Float8 xiTrans = rng.NextFloat();
 
-        alignas(32) float matRefl[7][8]{};
+        alignas(32) float xiTransArr[8]{};
+        xiTrans.Store(xiTransArr);
+
+        alignas(32) float matScale[7][8]{};
         alignas(32) float scatterArr[8]{};
-        uint32_t hitIter = batch.activeMask;
+        uint32_t transMask = 0u;
+        uint32_t hitIter = bounceMask;
         while (hitIter != 0u) {
             const int lane = std::countr_zero(hitIter);
             hitIter &= hitIter - 1u;
             const uint32_t id = matIdArr[lane];
             const size_t cacheIdx = (id < matCount) ? static_cast<size_t>(id) : matCount;
-            const OctaveBands& refl = matReflCache[cacheIdx];
-            for (int b = 0; b < 7; ++b) {
-                matRefl[b][lane] = refl[b];
+            const float pTrans = matTransProbCache[cacheIdx];
+            if (pTrans > 0.0f && xiTransArr[lane] < pTrans) {
+                transMask |= (1u << lane);
+                batch.inWallMask |= (1u << lane);
+                batch.wallMatId[lane] = id;
+                const float invP = 1.0f / pTrans;
+                const OctaveBands& trans = matTransCache[cacheIdx];
+                for (int b = 0; b < 7; ++b) {
+                    matScale[b][lane] = trans[b] * invP;
+                }
+            } else {
+                const float reflScale = (pTrans > 0.0f) ? (1.0f / (1.0f - pTrans)) : 1.0f;
+                const OctaveBands& refl = matReflCache[cacheIdx];
+                for (int b = 0; b < 7; ++b) {
+                    matScale[b][lane] = refl[b] * reflScale;
+                }
             }
             scatterArr[lane] = matScatterCache[cacheIdx];
         }
+        outStats.transmissions += static_cast<uint64_t>(std::popcount(transMask));
+
         Float8 currentMax = Float8::Zero();
         for (int b = 0; b < 7; ++b) {
-            const Float8 e = Float8::Load(batch.energy[b]) * Float8::Load(matRefl[b]);
-            e.Store(batch.energy[b]);
-            currentMax = (b == 0) ? e : Max(currentMax, e);
+            const Float8 e = Float8::Load(batch.energy[b]) * Float8::Load(matScale[b]);
+            const Float8 orig = Float8::Load(batch.energy[b]);
+            const Float8 bounceMaskF(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_set1_epi32(static_cast<int32_t>(bounceMask)),
+                                 _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128)),
+                _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128))));
+            const Float8 updated = Blend(bounceMaskF, e, orig);
+            updated.Store(batch.energy[b]);
+            currentMax = (b == 0) ? updated : Max(currentMax, updated);
         }
 
         // Russian roulette (unbiased termination below -60 dB).
         const Float8 belowThreshold = currentMax < rrThreshold8;
         const Float8 rrKill = belowThreshold & (xiRR < rrProb8);
-        const uint32_t rrKillBits = batch.activeMask & static_cast<uint32_t>(MoveMask(rrKill));
+        const uint32_t rrKillBits = bounceMask & static_cast<uint32_t>(MoveMask(rrKill));
         outStats.russianRouletteKills += static_cast<uint64_t>(std::popcount(rrKillBits));
         batch.activeMask &= ~rrKillBits;
+        batch.inWallMask &= ~rrKillBits;
+        bounceMask &= ~rrKillBits;
+        transMask &= ~rrKillBits;
         if (batch.activeMask == 0u) {
             continue;
         }
 
-        if ((static_cast<uint32_t>(MoveMask(belowThreshold)) & batch.activeMask) != 0u) {
+        if ((static_cast<uint32_t>(MoveMask(belowThreshold)) & bounceMask) != 0u) {
             const Float8 rrScale = Blend(belowThreshold, rrSurviveScale8, Float8::Set1(1.0f));
+            const Float8 bounceMaskF(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_set1_epi32(static_cast<int32_t>(bounceMask)),
+                                 _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128)),
+                _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128))));
             for (int b = 0; b < 7; ++b) {
-                (Float8::Load(batch.energy[b]) * rrScale).Store(batch.energy[b]);
+                const Float8 orig = Float8::Load(batch.energy[b]);
+                Blend(bounceMaskF, orig * rrScale, orig).Store(batch.energy[b]);
             }
         }
 
-        // Orient hit normal towards incoming ray.
-        Float8 nx = Float8::Load(nxArr);
-        Float8 ny = Float8::Load(nyArr);
-        Float8 nz = Float8::Load(nzArr);
-        SafeUnit8(nx, ny, nz, Float8::Zero(), Float8::Set1(1.0f), Float8::Zero());
+        const uint32_t reflectMask = bounceMask & ~transMask;
+        if (reflectMask != 0u) {
+            // Orient hit normal towards incoming ray.
+            Float8 nx = Float8::Load(nxArr);
+            Float8 ny = Float8::Load(nyArr);
+            Float8 nz = Float8::Load(nzArr);
+            SafeUnit8(nx, ny, nz, Float8::Zero(), Float8::Set1(1.0f), Float8::Zero());
 
-        Float8 ndotd = Fma(nx, curDx, Fma(ny, curDy, nz * curDz));
-        const Float8 flipMask = ndotd >= Float8::Zero();
-        nx = Blend(flipMask, -nx, nx);
-        ny = Blend(flipMask, -ny, ny);
-        nz = Blend(flipMask, -nz, nz);
-        ndotd = Blend(flipMask, -ndotd, ndotd);
+            Float8 ndotd = Fma(nx, curDx, Fma(ny, curDy, nz * curDz));
+            const Float8 flipMask = ndotd >= Float8::Zero();
+            nx = Blend(flipMask, -nx, nx);
+            ny = Blend(flipMask, -ny, ny);
+            nz = Blend(flipMask, -nz, nz);
+            ndotd = Blend(flipMask, -ndotd, ndotd);
 
-        // Specular reflection vs Lambertian diffuse scattering.
-        Float8 specX, specY, specZ;
-        Reflect8(curDx, curDy, curDz, nx, ny, nz, ndotd, specX, specY, specZ);
+            // Specular reflection vs Lambertian diffuse scattering.
+            Float8 specX, specY, specZ;
+            Reflect8(curDx, curDy, curDz, nx, ny, nz, ndotd, specX, specY, specZ);
 
-        const Float8 isDiffuse = xiScatter < Float8::Load(scatterArr);
-        Float8 nextDx = specX;
-        Float8 nextDy = specY;
-        Float8 nextDz = specZ;
-        if ((static_cast<uint32_t>(MoveMask(isDiffuse)) & batch.activeMask) != 0u) {
-            Float8 diffX, diffY, diffZ;
-            SampleCosineHemisphere8(nx, ny, nz, xi1, xi2, diffX, diffY, diffZ);
-            nextDx = Blend(isDiffuse, diffX, specX);
-            nextDy = Blend(isDiffuse, diffY, specY);
-            nextDz = Blend(isDiffuse, diffZ, specZ);
+            const Float8 isDiffuse = xiScatter < Float8::Load(scatterArr);
+            Float8 nextDx = specX;
+            Float8 nextDy = specY;
+            Float8 nextDz = specZ;
+            if ((static_cast<uint32_t>(MoveMask(isDiffuse)) & reflectMask) != 0u) {
+                Float8 diffX, diffY, diffZ;
+                SampleCosineHemisphere8(nx, ny, nz, xi1, xi2, diffX, diffY, diffZ);
+                nextDx = Blend(isDiffuse, diffX, specX);
+                nextDy = Blend(isDiffuse, diffY, specY);
+                nextDz = Blend(isDiffuse, diffZ, specZ);
+            }
+            SafeUnit8(nextDx, nextDy, nextDz, nx, ny, nz);
+
+            const Float8 reflMaskF(_mm256_castsi256_ps(_mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_set1_epi32(static_cast<int32_t>(reflectMask)),
+                                 _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128)),
+                _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128))));
+
+            // Offset origin along surface normal to prevent self-intersection.
+            Blend(reflMaskF, Fma(nx, offset8, Float8::Load(batch.ox)), Float8::Load(batch.ox)).Store(batch.ox);
+            Blend(reflMaskF, Fma(ny, offset8, Float8::Load(batch.oy)), Float8::Load(batch.oy)).Store(batch.oy);
+            Blend(reflMaskF, Fma(nz, offset8, Float8::Load(batch.oz)), Float8::Load(batch.oz)).Store(batch.oz);
+
+            Blend(reflMaskF, nextDx, curDx).Store(batch.dx);
+            Blend(reflMaskF, nextDy, curDy).Store(batch.dy);
+            Blend(reflMaskF, nextDz, curDz).Store(batch.dz);
         }
-        SafeUnit8(nextDx, nextDy, nextDz, nx, ny, nz);
 
-        // Offset origin along surface normal to prevent self-intersection.
-        Fma(nx, offset8, Float8::Load(batch.ox)).Store(batch.ox);
-        Fma(ny, offset8, Float8::Load(batch.oy)).Store(batch.oy);
-        Fma(nz, offset8, Float8::Load(batch.oz)).Store(batch.oz);
+        if (transMask != 0u) {
+            uint32_t tIter = transMask;
+            while (tIter != 0u) {
+                const int lane = std::countr_zero(tIter);
+                tIter &= tIter - 1u;
+                batch.ox[lane] += batch.dx[lane] * settings.rayOffset;
+                batch.oy[lane] += batch.dy[lane] * settings.rayOffset;
+                batch.oz[lane] += batch.dz[lane] * settings.rayOffset;
+            }
+        }
 
-        nextDx.Store(batch.dx);
-        nextDy.Store(batch.dy);
-        nextDz.Store(batch.dz);
-        UpdateInvDirection8(batch);
+        if (reflectMask != 0u) {
+            UpdateInvDirection8(batch);
+        }
 
-        (bounces + Int8::Set1(1)).Store(reinterpret_cast<int32_t*>(batch.bounceCount));
+        if (bounceMask != 0u) {
+            const __m256i bitPos = _mm256_setr_epi32(1, 2, 4, 8, 16, 32, 64, 128);
+            const __m256i bMaskI = _mm256_cmpeq_epi32(
+                _mm256_and_si256(_mm256_set1_epi32(static_cast<int32_t>(bounceMask)), bitPos),
+                bitPos);
+            const __m256i inc = _mm256_and_si256(bMaskI, _mm256_set1_epi32(1));
+            _mm256_store_si256(
+                reinterpret_cast<__m256i*>(batch.bounceCount),
+                _mm256_add_epi32(bounces.v, inc));
+        }
 
         // Retire lanes that have reached maxDuration immediately so dead slots refill next iteration.
         const Float8 remainingAfter = maxTotalDist8 - newDistTraveled;

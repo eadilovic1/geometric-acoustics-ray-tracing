@@ -27,6 +27,8 @@ add_executable(${PROJECT_NAME}
         src/BistroScene.cpp
         src/ShoeboxAcousticsScene.h
         src/ShoeboxAcousticsScene.cpp
+        src/MaterialRoomsScene.h
+        src/MaterialRoomsScene.cpp
         src/TerrainScene.h
         src/TerrainScene.cpp
 )

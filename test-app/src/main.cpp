@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "ShoeboxAcousticsScene.h"
+#include "MaterialRoomsScene.h"
 
 int main()
 {
@@ -17,14 +18,19 @@ int main()
     }
 
     ShoeboxAcousticsScene shoeboxScene;
+    MaterialRoomsScene materialRoomsScene;
 
     bool shoeboxOk = shoeboxScene.Setup();
+    bool materialRoomsOk = materialRoomsScene.Setup();
 
     if (!shoeboxOk)
         spdlog::error("[TestApp] ShoeboxAcousticsScene::Setup() failed");
+    if (!materialRoomsOk)
+        spdlog::error("[TestApp] MaterialRoomsScene::Setup() failed");
 
     std::vector<Scene*> scenes;
     if (shoeboxOk) scenes.push_back(&shoeboxScene);
+    if (materialRoomsOk) scenes.push_back(&materialRoomsScene);
 
     for (std::size_t i = 0; i < scenes.size(); ++i)
         spdlog::info("[TestApp] Press {} for {}", i + 1, scenes[i]->GetName());

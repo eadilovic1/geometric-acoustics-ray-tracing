@@ -226,6 +226,10 @@ struct Settings {
     // Omogucava posebno racunanje direktnog zvuka.
 bool enableDirectSound = false;
 
+    /// Allow rays to transmit through materials with non-zero transmission
+    /// (attenuated by wall thickness via Beer-Lambert law).
+    bool enableTransmission = true;
+
     using ExecutionBackend = acoustics::ExecutionBackend;
     ExecutionBackend backend = ExecutionBackend::Serial;
 
@@ -301,6 +305,8 @@ struct TraceStats {
 
     uint64_t russianRouletteKills = 0;
 
+    uint64_t transmissions = 0;
+
     TraceStats& operator+=(const TraceStats& other) noexcept {
         emitted += other.emitted;
         segments += other.segments;
@@ -311,6 +317,7 @@ struct TraceStats {
         headOcclusions += other.headOcclusions;
         escaped += other.escaped;
         russianRouletteKills += other.russianRouletteKills;
+        transmissions += other.transmissions;
         return *this;
     }
 };
