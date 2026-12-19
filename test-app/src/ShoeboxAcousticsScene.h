@@ -39,17 +39,8 @@ public:
     void SetValidationPreset(ValidationPreset preset);
 
 private:
-    struct SourceMarker
-    {
-        std::string lightName;
-        bool isSpot = false;
-        std::size_t objectIndex = 0;
-        std::shared_ptr<MeshBuffer> mesh;
-    };
-
     void AddRoomArchitecture(const std::shared_ptr<Material>& baseMaterial);
     void AddFurnishings(const std::shared_ptr<ShaderProgram>& roomShader);
-    void AddSourceMarker(const std::string& name, bool isSpot, const glm::vec3& color);
 
     std::shared_ptr<Mesh> m_roomMesh;
     std::shared_ptr<Mesh> m_sofaMesh;
@@ -58,7 +49,5 @@ private:
     ModelData m_kitchenModel;
     ModelData m_benchModel;
     ModelData m_plantModel;
-    std::shared_ptr<ShaderProgram> m_sourceMarkerShader;
-    std::vector<SourceMarker> m_sourceMarkers;
     glm::vec3 m_playerPosition{0.0f};
 };

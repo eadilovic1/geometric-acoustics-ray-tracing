@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +87,20 @@ public:
     bool showHelpWindow = false;
     bool showSidebar = true;
 
+    struct AcousticSoundSource {
+        std::string name;
+        bool enabled = true;
+        acoustics::Source::Pattern pattern = acoustics::Source::Pattern::Omni;
+        glm::vec3 position{0.0f, 1.5f, 0.0f};
+        glm::vec3 direction{0.0f, 0.0f, -1.0f};
+        float coneInnerDeg = 22.0f;
+        float coneOuterDeg = 50.0f;
+        float intensity = 3.5f;
+        glm::vec3 color{1.0f, 0.72f, 0.22f};
+        std::string dryWavPath = "assets/audio/PhoneSound_5s_mono.wav";
+        bool useCustomWavPath = false;
+    };
+
 private:
     // Viewport rect in framebuffer pixels (updated every Draw call).
     int m_vpX = 0, m_vpY = 0, m_vpW = 0, m_vpH = 0;
@@ -112,9 +127,13 @@ private:
         double traceMilliseconds = 0.0;
         int activeThreads = 1;
         acoustics::ExecutionBackend resolvedBackend = acoustics::ExecutionBackend::Serial;
+        std::vector<AcousticSoundSource> activeSources;
     };
 
     const Scene *m_acousticScene = nullptr;
+    const Scene *m_acousticSourcesScene = nullptr;
+    std::vector<AcousticSoundSource> m_acousticSources;
+    std::vector<std::string> m_acousticAudioFiles;
     
 acoustics::Settings m_acousticSettings = [] {
     acoustics::Settings settings;
@@ -141,6 +160,7 @@ acoustics::Settings m_acousticSettings = [] {
     int m_acousticRt60Fit = 0;
     bool m_showAcousticRays = false;
     bool m_showAcousticReceiver = false;
+    bool m_showAcousticSources = true;
     uint32_t m_acousticDisplayedBounces = 5;
     std::unique_ptr<ShaderProgram> m_acousticDebugShader;
     std::unique_ptr<MeshBuffer> m_acousticDebugSphere;
@@ -148,6 +168,7 @@ acoustics::Settings m_acousticSettings = [] {
     // Acoustic listener camera tracking & cached geometry
     bool m_acousticFollowCamera = true;
     std::optional<acoustics::MonoAudio> m_acousticLoadedDry;
+    std::map<std::string, acoustics::MonoAudio> m_acousticDryCache;
 
     struct AcousticMeshInput {
         uint64_t geometryId;
@@ -209,10 +230,12 @@ acoustics::Settings m_acousticSettings = [] {
     void DrawAcousticGraphs(AcousticRun &run);
     void DrawAcousticMetrics(const AcousticRun &run);
     void ResetAcousticAudio();
-    void PlayAcousticResponse(const acoustics::MonoAudio &dry);
+    void RefreshAcousticAudioFiles();
+    void InitAcousticSourcesFromLights(const class LightEnvironment &lights);
+    void PlayAcousticResponse();
 
-    bool ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame);
-    bool EnsureDryAudioLoaded();
+    bool ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, int soloSourceIndex = -1);
+    const acoustics::MonoAudio *LoadDryAudioFile(const std::string &pathStr);
 
     void DrawHelpWindow(int fbWidth, int fbHeight);
 };

@@ -315,10 +315,9 @@ bool ShoeboxAcousticsScene::Setup()
         return true;
 
     auto roomShader = AssetImporter::LoadShader("assets/shaders/mesh.vert", "assets/shaders/mesh.frag");
-    auto markerShader = AssetImporter::LoadShader("assets/shaders/basic.vert", "assets/shaders/basic.frag");
-    if (!roomShader || !roomShader->IsValid() || !markerShader || !markerShader->IsValid())
+    if (!roomShader || !roomShader->IsValid())
     {
-        spdlog::error("[ShoeboxAcousticsScene] Room or source marker shader failed to load");
+        spdlog::error("[ShoeboxAcousticsScene] Room shader failed to load");
         return false;
     }
 
@@ -330,12 +329,6 @@ bool ShoeboxAcousticsScene::Setup()
 
     AddRoomArchitecture(Material::CreateDefaultMaterial(roomShader));
     AddFurnishings(roomShader);
-
-    m_sourceMarkerShader = std::move(markerShader);
-    AddSourceMarker(kSourceA1Name, false, kSourceA1Color);
-    AddSourceMarker(kSourceA2Name, false, kSourceA2Color);
-    AddSourceMarker(kSourceB1Name, false, kSourceB1Color);
-    AddSourceMarker(kSourceB2Name, true,  kSourceB2Color);
 
     SetValidationPreset(ValidationPreset::FrontNear);
     return true;
@@ -568,24 +561,6 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
     }
 }
 
-void ShoeboxAcousticsScene::AddSourceMarker(const std::string& name, bool isSpot, const glm::vec3& color)
-{
-    SourceMarker marker;
-    marker.lightName = name;
-    marker.isSpot = isSpot;
-    marker.mesh = std::make_shared<MeshBuffer>(
-        GenerateSphere(0.085f, 12, {.colorMode = ColorMode::Solid, .baseColor = color}).CreateMeshBuffer());
-
-    // Visual primitive only (mesh, not meshMulti), so it adds zero acoustic triangles.
-    RenderItem item;
-    item.mesh = marker.mesh.get();
-    item.shader = m_sourceMarkerShader.get();
-    item.flags.castShadow = false;
-    item.flags.receiveShadow = false;
-    marker.objectIndex = AddObject(item);
-    m_sourceMarkers.push_back(std::move(marker));
-}
-
 float ShoeboxAcousticsScene::GetEnclosedAcousticVolume() const
 {
     const glm::vec3 roomASize = kRoomAMax - kRoomAMin;
@@ -600,31 +575,6 @@ void ShoeboxAcousticsScene::OnUpdate(float deltaTime, IInputProvider& input)
 {
     glm::vec3 moveDirXZ{0.0f};
     UpdateStandardCameraAndPlayer(deltaTime, input, m_playerPosition, moveDirXZ);
-
-    const auto& pointLights = GetLights().GetPointLights();
-    const auto& spotLights = GetLights().GetSpotLights();
-    for (const auto& m : m_sourceMarkers)
-    {
-        auto& obj = GetObject(m.objectIndex);
-        if (!m.isSpot)
-        {
-            const auto it = std::find_if(pointLights.begin(), pointLights.end(), [&](const PointLight& l) {
-                return l.name == m.lightName;
-            });
-            obj.flags.visible = (it != pointLights.end() && it->enabled);
-            if (obj.flags.visible)
-                obj.transform.SetTranslation(it->position);
-        }
-        else
-        {
-            const auto it = std::find_if(spotLights.begin(), spotLights.end(), [&](const SpotLight& l) {
-                return l.name == m.lightName;
-            });
-            obj.flags.visible = (it != spotLights.end() && it->enabled);
-            if (obj.flags.visible)
-                obj.transform.SetTranslation(it->position);
-        }
-    }
 }
 
 void ShoeboxAcousticsScene::SetValidationPreset(ValidationPreset preset)
