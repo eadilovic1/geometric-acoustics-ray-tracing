@@ -229,13 +229,17 @@ endif()
 # Optional OpenMP. OFF leaves the acoustic library unchanged. ON links
 # OpenMP::OpenMP_CXX and defines ACOUSTICS_HAS_OPENMP for the ray scheduler.
 # ISA flags, /fp:precise and /Ob2 are not modified here.
-option(ACOUSTICS_ENABLE_OPENMP "Enable optional OpenMP ray tracing" OFF)
+option(ACOUSTICS_ENABLE_OPENMP "Enable optional OpenMP ray tracing" ON)
 
 if(ACOUSTICS_ENABLE_OPENMP)
-    find_package(OpenMP REQUIRED COMPONENTS CXX)
-    target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
-    target_compile_definitions(${PROJECT_NAME} PUBLIC ACOUSTICS_HAS_OPENMP=1)
-    message(STATUS "OpenMP ray tracing enabled (${OpenMP_CXX_FLAGS})")
+    find_package(OpenMP COMPONENTS CXX)
+    if(OpenMP_CXX_FOUND)
+        target_link_libraries(${PROJECT_NAME} PUBLIC OpenMP::OpenMP_CXX)
+        target_compile_definitions(${PROJECT_NAME} PUBLIC ACOUSTICS_HAS_OPENMP=1)
+        message(STATUS "OpenMP ray tracing enabled (${OpenMP_CXX_FLAGS})")
+    else()
+        message(WARNING "ACOUSTICS_ENABLE_OPENMP is ON, but OpenMP was not found; building without OpenMP")
+    endif()
 endif()
 
 # /arch:AVX2 stays on this file alone. /Ob2 is appended here so the later

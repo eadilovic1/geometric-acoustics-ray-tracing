@@ -169,10 +169,20 @@ struct AcousticMaterial {
     OctaveBands absorption = OctaveBands(0.1f);   // α_b ∈ [0, 1] across 7 octave bands
     float scattering = 0.1f;                    // s ∈ [0, 1] (diffuse vs specular reflection)
     OctaveBands transmission = OctaveBands(0.0f); // Optional transmission through thin partitions
+    OctaveBands attenuationPerMeter = OctaveBands(0.0f); // Beer-Lambert attenuation (1/m) through solid wall thickness
 
     AcousticMaterial() = default;
-    AcousticMaterial(std::string materialName, const OctaveBands& absCoeffs, float scatterCoeff = 0.1f, const OctaveBands& transCoeffs = OctaveBands(0.0f))
-        : name(std::move(materialName)), absorption(absCoeffs), scattering(scatterCoeff), transmission(transCoeffs) {}
+    AcousticMaterial(
+        std::string materialName,
+        const OctaveBands& absCoeffs,
+        float scatterCoeff = 0.1f,
+        const OctaveBands& transCoeffs = OctaveBands(0.0f),
+        const OctaveBands& attenPerMeter = OctaveBands(0.0f))
+        : name(std::move(materialName)),
+          absorption(absCoeffs),
+          scattering(scatterCoeff),
+          transmission(transCoeffs),
+          attenuationPerMeter(attenPerMeter) {}
 
     /// Returns reflected energy fraction per band: (1 - α_b - τ_b), keeping values[7] == 0.0f.
     [[nodiscard]] OctaveBands ReflectedEnergy() const {

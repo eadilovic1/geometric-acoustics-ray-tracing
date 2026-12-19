@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <thread>
 #include <utility>
 
 // Pal colours and SectionHeader are now in UITheme.h (shared with scene tabs).
@@ -306,6 +307,8 @@ void RendererUI::Draw(int fbW, int fbH,
 
     if (m_acousticScene != &scene) {
         m_acousticScene = &scene;
+        m_acousticSourcesScene = nullptr;
+        m_acousticSources.clear();
         m_acousticRun.reset();
         m_acousticError.clear();
         ResetAcousticAudio();
@@ -329,6 +332,12 @@ void RendererUI::Draw(int fbW, int fbH,
     // ── Build scene submission exactly once for the whole frame ───────────────
     FrameSubmission frame;
     scene.BuildSubmission(frame);
+
+    if (m_acousticSourcesScene != &scene) {
+        m_acousticSourcesScene = &scene;
+        InitAcousticSourcesFromLights(frame.lights);
+        RefreshAcousticAudioFiles();
+    }
 
     if (frame.camera && m_acousticFollowCamera) {
         m_acousticReceiver.FollowCamera(*frame.camera);
@@ -1562,40 +1571,123 @@ void RendererUI::ResetAcousticAudio() {
     m_acousticWet.reset();
     m_acousticAudioMessage.clear();
     m_acousticLoadedDry.reset();
+    m_acousticDryCache.clear();
 }
 
-bool RendererUI::EnsureDryAudioLoaded() {
-    if (m_acousticLoadedDry)
-        return true;
-    if (m_acousticDryPath.front() == '\0')
-        return false;
+void RendererUI::RefreshAcousticAudioFiles() {
+    m_acousticAudioFiles.clear();
+    std::error_code ec;
+    const std::filesystem::path audioDir("assets/audio");
+    if (std::filesystem::is_directory(audioDir, ec)) {
+        for (const auto &entry : std::filesystem::directory_iterator(audioDir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            std::string ext = entry.path().extension().string();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            if (ext == ".wav") {
+                m_acousticAudioFiles.push_back(entry.path().generic_string());
+            }
+        }
+    }
+    std::sort(m_acousticAudioFiles.begin(), m_acousticAudioFiles.end());
+}
+
+void RendererUI::InitAcousticSourcesFromLights(const LightEnvironment &lights) {
+    m_acousticSources.clear();
+    const std::string defaultWav = "assets/audio/PhoneSound_5s_mono.wav";
+    for (const auto &pl : lights.GetPointLights()) {
+        AcousticSoundSource s;
+        s.name = pl.name.empty() ? ("Source " + std::to_string(m_acousticSources.size() + 1)) : pl.name;
+        s.enabled = pl.enabled;
+        s.pattern = acoustics::Source::Pattern::Omni;
+        s.position = pl.position;
+        s.intensity = pl.intensity;
+        s.color = pl.color;
+        s.dryWavPath = defaultWav;
+        m_acousticSources.push_back(std::move(s));
+    }
+    for (const auto &sl : lights.GetSpotLights()) {
+        AcousticSoundSource s;
+        s.name = sl.name.empty() ? ("Spot Source " + std::to_string(m_acousticSources.size() + 1)) : sl.name;
+        s.enabled = sl.enabled;
+        s.pattern = acoustics::Source::Pattern::Cone;
+        s.position = sl.position;
+        s.direction = sl.direction;
+        s.coneInnerDeg = sl.cone.innerDeg;
+        s.coneOuterDeg = sl.cone.outerDeg;
+        s.intensity = sl.intensity;
+        s.color = sl.color;
+        s.dryWavPath = defaultWav;
+        m_acousticSources.push_back(std::move(s));
+    }
+}
+
+const acoustics::MonoAudio *RendererUI::LoadDryAudioFile(const std::string &pathStr) {
+    if (pathStr.empty())
+        return nullptr;
+    if (const auto it = m_acousticDryCache.find(pathStr); it != m_acousticDryCache.end())
+        return &it->second;
     try {
         acoustics::MonoAudio dry;
-        const auto path = std::filesystem::path(reinterpret_cast<const char8_t *>(m_acousticDryPath.data()));
+        const auto path = std::filesystem::path(reinterpret_cast<const char8_t *>(pathStr.c_str()));
         if (std::filesystem::exists(std::filesystem::symlink_status(path))) {
             const auto loaded = acoustics::AudioEngine::ReadMonoWav(path, dry);
             if (loaded.ok) {
-                m_acousticLoadedDry = std::move(dry);
-                return true;
-            } else {
-                m_acousticAudioMessage = loaded.message;
+                auto [inserted, _] = m_acousticDryCache.emplace(pathStr, std::move(dry));
+                return &inserted->second;
             }
+            m_acousticAudioMessage = loaded.message;
+        } else {
+            m_acousticAudioMessage = "Audio file not found: " + pathStr;
         }
     } catch (const std::exception &error) {
         m_acousticAudioMessage = error.what();
     }
-    return false;
+    return nullptr;
 }
 
-bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame) {
+static acoustics::Source ToSimulatorSource(const RendererUI::AcousticSoundSource &src, bool forceEnabled = false) {
+    acoustics::Source s;
+    s.pattern = src.pattern;
+    s.position = src.position;
+    const float dirLen = glm::length(src.direction);
+    s.direction = (dirLen > 1e-5f) ? (src.direction / dirLen) : glm::vec3(0.0f, -1.0f, 0.0f);
+    s.coneInnerAngleDeg = std::max(0.0f, src.coneInnerDeg);
+    s.coneOuterAngleDeg = std::max(s.coneInnerAngleDeg, src.coneOuterDeg);
+    const bool active = forceEnabled || src.enabled;
+    s.power = OctaveBands(active ? std::max(0.0f, src.intensity) : 0.0f);
+    return s;
+}
+
+bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, int soloSourceIndex) {
     if (!frame.camera) {
         m_acousticError = "The scene has no listener camera.";
         return false;
     }
-    const int enabledLights = frame.lights.ActiveLightCount();
-    if (enabledLights == 0) {
-        m_acousticError = "Enable a scene light to use it as a sound source.";
-        return false;
+
+    std::vector<AcousticSoundSource> activeSources;
+    std::vector<acoustics::Source> sources;
+    if (soloSourceIndex >= 0 && soloSourceIndex < static_cast<int>(m_acousticSources.size())) {
+        auto src = m_acousticSources[static_cast<std::size_t>(soloSourceIndex)];
+        if (!std::isfinite(src.intensity) || src.intensity <= 0.0f) {
+            m_acousticError = "Set a positive intensity on this sound source.";
+            return false;
+        }
+        src.enabled = true;
+        activeSources.push_back(src);
+        sources.push_back(ToSimulatorSource(src, true));
+    } else {
+        for (const auto &src : m_acousticSources) {
+            if (src.enabled && std::isfinite(src.intensity) && src.intensity > 0.0f) {
+                activeSources.push_back(src);
+                sources.push_back(ToSimulatorSource(src));
+            }
+        }
+        if (sources.empty()) {
+            m_acousticError = "Enable at least one sound source with positive intensity.";
+            return false;
+        }
     }
 
     const auto& materials = AcousticMaterialLibrary::Instance();
@@ -1627,25 +1719,18 @@ bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
         return false;
     }
 
-    const AABB &bounds = m_cachedAcousticGeometry->GetBounds();
-    const glm::vec3 center = (bounds.min + bounds.max) * 0.5f;
-    const float radius = glm::length(bounds.max - bounds.min) * 0.5f;
-    auto sources = acoustics::FromLights(frame.lights, center, radius);
-    std::erase_if(sources, [](const acoustics::Source &source) {
-        const float power = source.power.Average();
-        return !std::isfinite(power) || power <= 0.0f;
-    });
-    if (sources.empty()) {
-        m_acousticError = "Set a positive intensity on an enabled scene light.";
-        return false;
-    }
-
     for (auto &source : sources) {
         if (source.pattern == acoustics::Source::Pattern::Parallel)
             source.position -= source.direction * (source.emitterRadius + m_acousticSettings.rayOffset);
     }
 
     auto runSettings = m_acousticSettings;
+#if !defined(ACOUSTICS_HAS_CUDA)
+    if (runSettings.backend == acoustics::ExecutionBackend::Cuda) {
+        m_acousticError = "CUDA backend is not available in this build (requires NVIDIA CUDA Toolkit).";
+        return false;
+    }
+#endif
     if (runSettings.backend == acoustics::ExecutionBackend::Cuda) runSettings.UseOptimizedCuda();
     runSettings.SetAirConditions(m_acousticAir);
 
@@ -1658,6 +1743,7 @@ bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
     run.activeThreads = m_acousticSimulator->LastActiveThreads();
     run.resolvedBackend = acoustics::ResolveExecutionBackend(runSettings.backend);
     run.metrics = acoustics::RoomMetrics::Compute(run.echogram);
+    run.activeSources = std::move(activeSources);
     run.enclosedVolume = scene.GetEnclosedAcousticVolume();
     if (run.enclosedVolume > 0.0f) {
         m_cachedAcousticGeometry->SetExplicitVolume(run.enclosedVolume);
@@ -1673,12 +1759,12 @@ bool RendererUI::ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &
     return true;
 }
 
-void RendererUI::PlayAcousticResponse(const acoustics::MonoAudio &dry) {
+void RendererUI::PlayAcousticResponse() {
     if (!m_acousticRun) {
         m_acousticAudioMessage = m_acousticError;
         return;
     }
-    
+
     const auto hasEnergy = [](const auto& bins) {
         for (const auto& bin : bins) {
             for (size_t band = 0; band < OctaveBands::Count; ++band) {
@@ -1697,24 +1783,93 @@ void RendererUI::PlayAcousticResponse(const acoustics::MonoAudio &dry) {
         return;
     }
 
-    // The default synthesizer scales every impulse to a peak of 0.99. That gain
-    // depends on the current echogram, so a farther listener is boosted to the
-    // same peak as a nearer one. Playback keeps the simulator's relative level.
-    // No extra gain is applied here: the same factor (1) is used at every position,
-    // and WavIo still limits only a buffer that actually exceeds 0.99.
+    // Group active sources by their dry WAV path so sources sharing a clip
+    // are synthesized & convolved together, while distinct clips are mixed.
+    std::map<std::string, std::vector<acoustics::Source>> groups;
+    for (const auto &src : m_acousticRun->activeSources) {
+        const std::string path = src.dryWavPath.empty()
+            ? std::string("assets/audio/PhoneSound_5s_mono.wav")
+            : src.dryWavPath;
+        groups[path].push_back(ToSimulatorSource(src));
+    }
+    if (groups.empty()) {
+        m_acousticAudioMessage = "No active sound sources to auralize.";
+        return;
+    }
+
     acoustics::AudioEngine::SynthOptions options;
     options.peakNormalize = false;
-    const auto impulse = acoustics::AudioEngine::SynthesizeImpulseResponse(m_acousticRun->echogram, options);
-    if (!impulse.ok) {
-        m_acousticAudioMessage = impulse.message;
+
+    if (groups.size() == 1) {
+        const auto &wavPath = groups.begin()->first;
+        const acoustics::MonoAudio *dry = LoadDryAudioFile(wavPath);
+        if (!dry) return;
+
+        const auto impulse = acoustics::AudioEngine::SynthesizeImpulseResponse(m_acousticRun->echogram, options);
+        if (!impulse.ok) {
+            m_acousticAudioMessage = impulse.message;
+            return;
+        }
+        auto wet = acoustics::AudioEngine::Convolve(*dry, impulse.audio);
+        if (!wet.ok) {
+            m_acousticAudioMessage = wet.message;
+            return;
+        }
+        m_acousticWet = std::move(wet.audio);
+        m_acousticAudioMessage = acoustics::AudioEngine::PlayStereo(*m_acousticWet).message;
         return;
     }
-    auto wet = acoustics::AudioEngine::Convolve(dry, impulse.audio);
-    if (!wet.ok) {
-        m_acousticAudioMessage = wet.message;
+
+    if (!m_acousticSimulator) {
+        m_acousticAudioMessage = "Acoustic simulator is not initialized.";
         return;
     }
-    m_acousticWet = std::move(wet.audio);
+
+    auto runSettings = m_acousticSettings;
+    if (runSettings.backend == acoustics::ExecutionBackend::Cuda) runSettings.UseOptimizedCuda();
+    runSettings.SetAirConditions(m_acousticRun->air);
+
+    acoustics::StereoAudio mixed;
+    bool hasMixed = false;
+    for (const auto &[wavPath, groupSources] : groups) {
+        const acoustics::MonoAudio *dry = LoadDryAudioFile(wavPath);
+        if (!dry) return;
+
+        acoustics::Echogram groupEcho(runSettings.maxDuration);
+        m_acousticSimulator->Run(groupSources, m_acousticRun->listener, groupEcho, runSettings, nullptr);
+        if (!hasEnergy(groupEcho.left) && !hasEnergy(groupEcho.right))
+            continue;
+
+        const auto impulse = acoustics::AudioEngine::SynthesizeImpulseResponse(groupEcho, options);
+        if (!impulse.ok) {
+            m_acousticAudioMessage = impulse.message;
+            return;
+        }
+        auto wet = acoustics::AudioEngine::Convolve(*dry, impulse.audio);
+        if (!wet.ok) {
+            m_acousticAudioMessage = wet.message;
+            return;
+        }
+
+        if (!hasMixed) {
+            mixed = std::move(wet.audio);
+            hasMixed = true;
+        } else {
+            const std::size_t n = std::max(mixed.left.size(), wet.audio.left.size());
+            mixed.left.resize(n, 0.0f);
+            mixed.right.resize(n, 0.0f);
+            for (std::size_t i = 0; i < wet.audio.left.size(); ++i) {
+                mixed.left[i] += wet.audio.left[i];
+                mixed.right[i] += wet.audio.right[i];
+            }
+        }
+    }
+
+    if (!hasMixed) {
+        m_acousticAudioMessage = "No sound reached either ear. Check the source and listener positions.";
+        return;
+    }
+    m_acousticWet = std::move(mixed);
     m_acousticAudioMessage = acoustics::AudioEngine::PlayStereo(*m_acousticWet).message;
 }
 
@@ -1723,7 +1878,8 @@ void RendererUI::DrawAcousticDebug(const Scene &scene) {
         return;
 
     const bool drawRays = m_showAcousticRays && m_acousticRun && !m_acousticRun->debugSegments.empty();
-    if (!drawRays && !m_showAcousticReceiver)
+    const bool drawSources = m_showAcousticSources && !m_acousticSources.empty();
+    if (!drawRays && !m_showAcousticReceiver && !drawSources)
         return;
 
     if (!m_acousticDebugShader) {
@@ -1751,7 +1907,7 @@ void RendererUI::DrawAcousticDebug(const Scene &scene) {
         }
         m_acousticRun->debugRayMesh = std::make_unique<MeshBuffer>(rays.CreateMeshBuffer());
     }
-    if (m_showAcousticReceiver && !m_acousticDebugSphere) {
+    if ((m_showAcousticReceiver || drawSources) && !m_acousticDebugSphere) {
         const VertexArray uploadVao;
         uploadVao.Bind();
         m_acousticDebugSphere = std::make_unique<MeshBuffer>(
@@ -1776,6 +1932,19 @@ void RendererUI::DrawAcousticDebug(const Scene &scene) {
     const auto &listener = m_acousticFollowCamera ? m_acousticReceiver :
                            (m_acousticRun ? m_acousticRun->listener : m_acousticReceiver);
 
+    if (drawSources) {
+        glDepthMask(GL_TRUE);
+        for (const auto &src : m_acousticSources) {
+            if (!src.enabled) continue;
+            drawSphere(src.position, 0.09f, {src.color.x, src.color.y, src.color.z, 1.0f});
+            if (src.pattern == acoustics::Source::Pattern::Cone) {
+                const float len = glm::length(src.direction);
+                const glm::vec3 dir = (len > 1e-5f) ? (src.direction / len) : glm::vec3(0.0f, -1.0f, 0.0f);
+                drawSphere(src.position + dir * 0.22f, 0.035f, {src.color.x, src.color.y, src.color.z, 1.0f});
+            }
+        }
+    }
+
     if (m_showAcousticReceiver) {
         glDepthMask(GL_TRUE);
         drawSphere(listener.LeftEar(), listener.earRadius, {0.12f, 0.37f, 1.0f, 1.0f});
@@ -1798,7 +1967,10 @@ void RendererUI::DrawAcousticDebug(const Scene &scene) {
 void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
     constexpr float centimetersPerMeter = 100.0f;
     constexpr ImGuiSliderFlags clamp = ImGuiSliderFlags_AlwaysClamp;
-    const int enabledLights = frame.lights.ActiveLightCount();
+    int activeSourceCount = 0;
+    for (const auto &s : m_acousticSources) {
+        if (s.enabled && s.intensity > 0.0f) ++activeSourceCount;
+    }
     auto &listener = m_acousticReceiver;
     if (frame.camera && m_acousticFollowCamera)
         listener.FollowCamera(*frame.camera);
@@ -1807,7 +1979,7 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Indent();
         ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextMid);
         ImGui::TextWrapped("Scene: %s", scene.GetName().c_str());
-        ImGui::Text("Enabled lights: %d", enabledLights);
+        ImGui::Text("Active sound sources: %d / %zu", activeSourceCount, m_acousticSources.size());
         if (frame.camera) {
             const auto &position = listener.headCenter;
             ImGui::Text("Listener: %.2f, %.2f, %.2f m", position.x, position.y, position.z);
@@ -1819,6 +1991,8 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Unindent();
         ImGui::Spacing();
     }
+
+    auto &settings = m_acousticSettings;
 
     if (SectionHeader("Binaural Receiver")) {
         ImGui::Indent();
@@ -1854,7 +2028,31 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Spacing();
     }
 
-    auto &settings = m_acousticSettings;
+    if (SectionHeader("3D Debug View")) {
+        ImGui::Indent();
+        ImGui::Checkbox("Show ray paths", &m_showAcousticRays);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show listener", &m_showAcousticReceiver);
+        ImGui::SameLine();
+        ImGui::Checkbox("Show sources", &m_showAcousticSources);
+        if (m_acousticRun) {
+            constexpr uint32_t directOnly = 0;
+            ImGui::BeginDisabled(!m_showAcousticRays);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+            if (ImGui::SliderScalar("Displayed reflections", ImGuiDataType_U32, &m_acousticDisplayedBounces,
+                                    &directOnly, &settings.maxBounces, "%u", clamp))
+                m_acousticRun->debugRayMesh.reset();
+            ImGui::EndDisabled();
+            ImGui::TextWrapped("Green: direct segments. Yellow to orange: reflected segments.");
+            ImGui::TextWrapped("Blue sphere: Left ear | Red sphere: Right ear | Center: Head");
+            ImGui::TextColored(Pal::TextMid, "Tip: Press C or F3 for Third-Person camera to orbit and inspect the moving listener!");
+        } else {
+            ImGui::TextWrapped("Blue sphere: Left ear | Red sphere: Right ear");
+            ImGui::TextColored(Pal::TextMid, "Tip: Press C or F3 for Third-Person camera to inspect the listener!");
+        }
+        ImGui::Unindent();
+        ImGui::Spacing();
+    }
 
     if (SectionHeader("Simulation")) {
         ImGui::Indent();
@@ -1883,35 +2081,89 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
                            acoustics::AirConditions::MinRelativeHumidityPercent,
                            acoustics::AirConditions::MaxRelativeHumidityPercent, "%.0f", clamp);
         ImGui::PopItemWidth();
+        ImGui::Checkbox("Wall transmission", &settings.enableTransmission);
         ImGui::TextColored(Pal::TextMid, "Air pressure: 101.325 kPa (fixed)");
 
-        int backendIndex = static_cast<int>(settings.backend);
-        const char *backendNames[] = {"Auto", "Serial", "SSE2", "AVX2", "CUDA"};
-        if (ImGui::Combo("Backend", &backendIndex, backendNames, IM_ARRAYSIZE(backendNames)))
-            settings.backend = static_cast<acoustics::ExecutionBackend>(backendIndex);
-
+        // Unified Backend selector (CPU single-thread, CPU + OpenMP, GPU CUDA)
+        struct BackendOption {
+            const char *label;
+            acoustics::ExecutionBackend backend;
+            bool openmp;
+            bool available;
+        };
 #if defined(ACOUSTICS_HAS_OPENMP)
-        ImGui::BeginDisabled(settings.backend == acoustics::ExecutionBackend::Cuda);
-        ImGui::Checkbox("OpenMP", &settings.enableOpenMP);
-        ImGui::BeginDisabled(!settings.enableOpenMP);
-        ImGui::SetNextItemWidth(buttonWidth * 0.5f);
-        ImGui::InputInt("Threads", &settings.numThreads);
-        if (settings.numThreads < 0)
-            settings.numThreads = 0;
-        int scheduleIndex = static_cast<int>(settings.workSchedule);
-        const char *scheduleNames[] = {"Static", "Dynamic", "Guided"};
-        if (ImGui::Combo("Schedule", &scheduleIndex, scheduleNames, IM_ARRAYSIZE(scheduleNames)))
-            settings.workSchedule = static_cast<acoustics::WorkSchedule>(scheduleIndex);
-        ImGui::EndDisabled();
-        ImGui::TextColored(Pal::TextDim, "Threads 0 uses the OpenMP default team size.");
-        ImGui::EndDisabled();
+        constexpr bool hasOmp = true;
 #else
-        ImGui::BeginDisabled();
-        bool openMpUnavailable = false;
-        ImGui::Checkbox("OpenMP", &openMpUnavailable);
-        ImGui::EndDisabled();
-        ImGui::TextColored(Pal::TextDim, "This build was compiled without OpenMP.");
+        constexpr bool hasOmp = false;
 #endif
+#if defined(ACOUSTICS_HAS_CUDA)
+        constexpr bool hasCuda = true;
+#else
+        constexpr bool hasCuda = false;
+#endif
+        const std::array<BackendOption, 9> backendOpts{{
+            {"Auto (CPU)",                    acoustics::ExecutionBackend::Auto,   false, true},
+            {"Serial (CPU)",                  acoustics::ExecutionBackend::Serial, false, true},
+            {"SSE2 (CPU)",                    acoustics::ExecutionBackend::Sse2,   false, true},
+            {"AVX2 (CPU)",                    acoustics::ExecutionBackend::Avx2,   false, true},
+            {"Auto + OpenMP (Multi-thread)",  acoustics::ExecutionBackend::Auto,   true,  hasOmp},
+            {"Serial + OpenMP (Multi-thread)",acoustics::ExecutionBackend::Serial, true,  hasOmp},
+            {"SSE2 + OpenMP (Multi-thread)",  acoustics::ExecutionBackend::Sse2,   true,  hasOmp},
+            {"AVX2 + OpenMP (Multi-thread)",  acoustics::ExecutionBackend::Avx2,   true,  hasOmp},
+            {hasCuda ? "CUDA (GPU)" : "CUDA (GPU - unavailable)",
+                                              acoustics::ExecutionBackend::Cuda,   false, hasCuda},
+        }};
+
+        int currentOpt = 0;
+        for (int idx = 0; idx < static_cast<int>(backendOpts.size()); ++idx) {
+            if (backendOpts[idx].backend == settings.backend &&
+                (settings.backend == acoustics::ExecutionBackend::Cuda ||
+                 backendOpts[idx].openmp == settings.enableOpenMP)) {
+                currentOpt = idx;
+                break;
+            }
+        }
+
+        ImGui::SetNextItemWidth(buttonWidth * 0.65f);
+        if (ImGui::BeginCombo("Backend", backendOpts[currentOpt].label)) {
+            for (int idx = 0; idx < static_cast<int>(backendOpts.size()); ++idx) {
+                const auto &opt = backendOpts[idx];
+                const bool selected = (idx == currentOpt);
+                if (!opt.available) ImGui::BeginDisabled();
+                if (ImGui::Selectable(opt.label, selected)) {
+                    settings.backend = opt.backend;
+                    settings.enableOpenMP = opt.openmp;
+                }
+                if (!opt.available) {
+                    ImGui::EndDisabled();
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                        ImGui::SetTooltip(opt.backend == acoustics::ExecutionBackend::Cuda
+                            ? "CUDA backend requires an NVIDIA GPU and CUDA Toolkit build (ACOUSTICS_ENABLE_CUDA=ON)."
+                            : "OpenMP is not enabled in this build.");
+                    }
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+
+        if (settings.enableOpenMP && settings.backend != acoustics::ExecutionBackend::Cuda) {
+            const unsigned int hwThreads = std::thread::hardware_concurrency();
+            const int maxThreads = std::max(1, hwThreads > 0 ? static_cast<int>(hwThreads) : 16);
+            if (settings.numThreads <= 0)
+                settings.numThreads = maxThreads;
+            else if (settings.numThreads > maxThreads)
+                settings.numThreads = maxThreads;
+
+            ImGui::SetNextItemWidth(buttonWidth * 0.5f);
+            ImGui::SliderInt("Threads", &settings.numThreads, 1, maxThreads, "%d",
+                             clamp | ImGuiSliderFlags_NoInput);
+            int scheduleIndex = static_cast<int>(settings.workSchedule);
+            const char *scheduleNames[] = {"Static", "Dynamic", "Guided"};
+            ImGui::SetNextItemWidth(buttonWidth * 0.5f);
+            if (ImGui::Combo("Schedule", &scheduleIndex, scheduleNames, IM_ARRAYSIZE(scheduleNames)))
+                settings.workSchedule = static_cast<acoustics::WorkSchedule>(scheduleIndex);
+        }
 
         if (ImGui::Button("Run Simulation", ImVec2(buttonWidth, 0))) {
             try {
@@ -1929,47 +2181,17 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Spacing();
     }
 
-    if (SectionHeader("3D Debug View")) {
-        ImGui::Indent();
-        ImGui::Checkbox("Show ray paths", &m_showAcousticRays);
-        ImGui::SameLine();
-        ImGui::Checkbox("Show listener", &m_showAcousticReceiver);
-        if (m_acousticRun) {
-            constexpr uint32_t directOnly = 0;
-            ImGui::BeginDisabled(!m_showAcousticRays);
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
-            if (ImGui::SliderScalar("Displayed reflections", ImGuiDataType_U32, &m_acousticDisplayedBounces,
-                                    &directOnly, &settings.maxBounces, "%u", clamp))
-                m_acousticRun->debugRayMesh.reset();
-            ImGui::EndDisabled();
-            ImGui::TextWrapped("Green: direct segments. Yellow to orange: reflected segments.");
-            ImGui::TextWrapped("Blue sphere: Left ear | Red sphere: Right ear | Center: Head");
-            ImGui::TextColored(Pal::TextMid, "Tip: Press C or F3 for Third-Person camera to orbit and inspect the moving listener!");
-        } else {
-            ImGui::TextWrapped("Blue sphere: Left ear | Red sphere: Right ear");
-            ImGui::TextColored(Pal::TextMid, "Tip: Press C or F3 for Third-Person camera to inspect the listener!");
-        }
-        ImGui::Unindent();
-        ImGui::Spacing();
-    }
-
     if (SectionHeader("Auralization")) {
         ImGui::Indent();
         const float width = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().IndentSpacing;
-        ImGui::TextUnformatted("Dry WAV path (mono PCM16 or float32)");
-        ImGui::SetNextItemWidth(width);
-        if (ImGui::InputText("##dryWavPath", m_acousticDryPath.data(), m_acousticDryPath.size()))
-            ResetAcousticAudio();
-        ImGui::BeginDisabled(m_acousticDryPath.front() == '\0');
+        ImGui::BeginDisabled(activeSourceCount == 0);
         const bool pressedP = ImGui::IsKeyPressed(ImGuiKey_P, false) && !ImGui::GetIO().WantTextInput;
         if (ImGui::Button("Simulate & Play (P)") || pressedP) {
             try {
-                if (EnsureDryAudioLoaded() && m_acousticLoadedDry) {
-                    if (ExecuteAcousticSimulation(scene, frame)) {
-                        PlayAcousticResponse(*m_acousticLoadedDry);
-                    } else {
-                        m_acousticAudioMessage = m_acousticError;
-                    }
+                if (ExecuteAcousticSimulation(scene, frame)) {
+                    PlayAcousticResponse();
+                } else {
+                    m_acousticAudioMessage = m_acousticError;
                 }
             } catch (const std::exception &error) {
                 m_acousticAudioMessage = error.what();
@@ -1977,12 +2199,12 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(!m_acousticLoadedDry && !m_acousticWet);
+        ImGui::BeginDisabled(activeSourceCount == 0 && !m_acousticWet);
         if (ImGui::Button("Replay (Current Pos)")) {
             try {
-                if (EnsureDryAudioLoaded() && m_acousticLoadedDry) {
+                if (activeSourceCount > 0) {
                     if (ExecuteAcousticSimulation(scene, frame)) {
-                        PlayAcousticResponse(*m_acousticLoadedDry);
+                        PlayAcousticResponse();
                     } else {
                         m_acousticAudioMessage = m_acousticError;
                     }
@@ -2033,6 +2255,139 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::Spacing();
     }
 
+    if (SectionHeader("Sound Sources")) {
+        ImGui::Indent();
+        const glm::vec3 cam = frame.camera ? frame.camera->GetPosition() : glm::vec3(0.f);
+        const float availW = ImGui::GetContentRegionAvail().x - ImGui::GetStyle().IndentSpacing;
+        if (ImGui::Button("+ Add Sound Source", ImVec2(availW * 0.62f, 0))) {
+            AcousticSoundSource ns;
+            ns.name = "Sound Source " + std::to_string(m_acousticSources.size() + 1);
+            ns.position = cam;
+            ns.intensity = 3.5f;
+            static const std::array<glm::vec3, 6> kPalette{{
+                {1.0f, 0.76f, 0.25f}, {0.25f, 0.82f, 1.0f}, {1.0f, 0.42f, 0.22f},
+                {0.62f, 0.45f, 1.0f}, {0.35f, 0.92f, 0.55f}, {1.0f, 0.48f, 0.78f}
+            }};
+            ns.color = kPalette[m_acousticSources.size() % kPalette.size()];
+            ns.dryWavPath = m_acousticAudioFiles.empty()
+                ? std::string("assets/audio/PhoneSound_5s_mono.wav")
+                : m_acousticAudioFiles.front();
+            m_acousticSources.push_back(std::move(ns));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Refresh WAVs", ImVec2(availW * 0.35f, 0))) {
+            RefreshAcousticAudioFiles();
+            m_acousticDryCache.clear();
+        }
+        ImGui::Spacing();
+
+        if (m_acousticSources.empty()) {
+            ImGui::TextColored(Pal::TextFaint, "No sound sources. Click '+ Add Sound Source' to create one.");
+        } else {
+            int rm = -1;
+            for (std::size_t i = 0; i < m_acousticSources.size(); ++i) {
+                auto &src = m_acousticSources[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, Pal::Bg3);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 6));
+                ImGui::BeginChild("##sndc", ImVec2(0, 0),
+                                  ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Border);
+
+                ImGui::Checkbox("##en", &src.enabled);
+                ImGui::SameLine();
+                char nameBuf[96];
+                std::snprintf(nameBuf, sizeof(nameBuf), "%s", src.name.c_str());
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 32.0f);
+                if (ImGui::InputText("##name", nameBuf, sizeof(nameBuf)))
+                    src.name = nameBuf;
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x - 22.0f);
+                if (MiniBadgeButton("X##rm", /*danger=*/true))
+                    rm = static_cast<int>(i);
+
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextMid);
+
+                int patIdx = (src.pattern == acoustics::Source::Pattern::Cone) ? 1 : 0;
+                const char *patNames[] = {"Omni (Point)", "Spot (Cone)"};
+                if (ImGui::Combo("Pattern", &patIdx, patNames, IM_ARRAYSIZE(patNames))) {
+                    src.pattern = (patIdx == 1)
+                        ? acoustics::Source::Pattern::Cone
+                        : acoustics::Source::Pattern::Omni;
+                }
+                ImGui::DragFloat("Power / Intensity", &src.intensity, 0.05f, 0.0f, 100.0f, "%.2f");
+                ImGui::DragFloat3("Position", &src.position.x, 0.05f);
+                if (src.pattern == acoustics::Source::Pattern::Cone) {
+                    if (ImGui::DragFloat3("Direction", &src.direction.x, 0.02f)) {
+                        const float len = glm::length(src.direction);
+                        if (len > 1e-5f) src.direction /= len;
+                    }
+                    ImGui::SliderFloat("Inner Cone (deg)", &src.coneInnerDeg, 1.0f, 89.0f, "%.1f", clamp);
+                    ImGui::SliderFloat("Outer Cone (deg)", &src.coneOuterDeg, src.coneInnerDeg, 90.0f, "%.1f", clamp);
+                }
+                ImGui::ColorEdit3("Marker Color", &src.color.x);
+
+                if (MiniBadgeButton("Move to camera"))
+                    src.position = cam;
+                ImGui::SameLine();
+                ImGui::PushStyleColor(ImGuiCol_Text, Pal::TextFaint);
+                ImGui::Text("(%.1f, %.1f, %.1f)", cam.x, cam.y, cam.z);
+                ImGui::PopStyleColor();
+
+                // Per-source WAV audio selection
+                const std::string previewLabel = src.useCustomWavPath
+                    ? std::string("Custom path...")
+                    : (src.dryWavPath.empty() ? std::string("<none>")
+                                              : std::filesystem::path(src.dryWavPath).filename().string());
+                if (ImGui::BeginCombo("Audio (WAV)", previewLabel.c_str())) {
+                    for (const auto &wav : m_acousticAudioFiles) {
+                        const bool selected = !src.useCustomWavPath && (src.dryWavPath == wav);
+                        const std::string label = std::filesystem::path(wav).filename().string();
+                        if (ImGui::Selectable(label.c_str(), selected)) {
+                            src.dryWavPath = wav;
+                            src.useCustomWavPath = false;
+                        }
+                        if (selected) ImGui::SetItemDefaultFocus();
+                    }
+                    if (ImGui::Selectable("Custom path...", src.useCustomWavPath)) {
+                        src.useCustomWavPath = true;
+                    }
+                    ImGui::EndCombo();
+                }
+                if (src.useCustomWavPath) {
+                    char wavBuf[512];
+                    std::snprintf(wavBuf, sizeof(wavBuf), "%s", src.dryWavPath.c_str());
+                    if (ImGui::InputText("WAV Path", wavBuf, sizeof(wavBuf)))
+                        src.dryWavPath = wavBuf;
+                }
+
+                ImGui::BeginDisabled(!std::isfinite(src.intensity) || src.intensity <= 0.0f);
+                if (MiniBadgeButton("Simulate & Play Source")) {
+                    try {
+                        if (ExecuteAcousticSimulation(scene, frame, static_cast<int>(i))) {
+                            PlayAcousticResponse();
+                        } else {
+                            m_acousticAudioMessage = m_acousticError;
+                        }
+                    } catch (const std::exception &error) {
+                        m_acousticAudioMessage = error.what();
+                    }
+                }
+                ImGui::EndDisabled();
+
+                ImGui::PopStyleColor();
+                ImGui::EndChild();
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor();
+                ImGui::Spacing();
+                ImGui::PopID();
+            }
+            if (rm >= 0) m_acousticSources.erase(m_acousticSources.begin() + rm);
+        }
+        ImGui::Unindent();
+        ImGui::Spacing();
+    }
+
     if (m_acousticRun && SectionHeader("Acoustic Graphs"))
         DrawAcousticGraphs(*m_acousticRun);
 
@@ -2057,7 +2412,9 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
                     FormatCompact(run.stats.earHits).c_str(),
                     FormatCompact(run.stats.leftEarHits).c_str(),
                     FormatCompact(run.stats.rightEarHits).c_str());
-        ImGui::Text("Segments: %s", FormatCompact(run.stats.segments).c_str());
+        ImGui::Text("Segments: %s    Transmissions: %s",
+                    FormatCompact(run.stats.segments).c_str(),
+                    FormatCompact(run.stats.transmissions).c_str());
         ImGui::Text("Echogram: %s bins at %.0f Hz",
                     FormatCompact(run.echogram.BinCount()).c_str(), run.echogram.sampleRate);
         ImGui::Text("Listener at run: %.2f, %.2f, %.2f m", position.x, position.y, position.z);

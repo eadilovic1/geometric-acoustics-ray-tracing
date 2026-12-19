@@ -203,10 +203,27 @@ struct SimulationPrep {
     OctaveBands headTransmission = OctaveBands::One();
     OctaveBands clampedAir = OctaveBands::Zero();
     std::vector<OctaveBands> reflectedEnergy;
+    std::vector<OctaveBands> transmissionEnergy;
+    std::vector<OctaveBands> attenuationPerMeter;
+    std::vector<float> transmissionProb;
     std::vector<float> clampedScattering;
     OctaveBands fallbackReflected = OctaveBands::Zero();
+    OctaveBands fallbackTransmission = OctaveBands::Zero();
+    OctaveBands fallbackAttenuation = OctaveBands::Zero();
+    float fallbackTransProb = 0.0f;
     float fallbackScattering = 0.0f;
 };
+
+namespace {
+float ComputeTransmissionProb(bool enableTransmission, const OctaveBands& refl, const OctaveBands& trans) {
+    if (!enableTransmission) return 0.0f;
+    const float maxTrans = *std::max_element(trans.values.begin(), trans.values.begin() + OctaveBands::Count);
+    if (maxTrans <= 0.0f) return 0.0f;
+    const float maxRefl = *std::max_element(refl.values.begin(), refl.values.begin() + OctaveBands::Count);
+    if (maxRefl <= 0.0f) return 1.0f;
+    return std::clamp(maxTrans / (maxRefl + maxTrans), 0.05f, 0.50f);
+}
+} // namespace
 
 SimulationPrep PrepareSimulation(
     const Receiver& receiver,
@@ -234,16 +251,31 @@ SimulationPrep PrepareSimulation(
 
     const size_t materialCount = materials.Count();
     prep.reflectedEnergy.resize(materialCount);
+    prep.transmissionEnergy.resize(materialCount);
+    prep.attenuationPerMeter.resize(materialCount);
+    prep.transmissionProb.resize(materialCount);
     prep.clampedScattering.resize(materialCount);
     for (size_t id = 0; id < materialCount; ++id) {
         const AcousticMaterial& material = materials.GetMaterial(static_cast<uint32_t>(id));
         prep.reflectedEnergy[id] = material.ReflectedEnergy();
+        for (size_t b = 0; b < OctaveBands::Count; ++b) {
+            prep.transmissionEnergy[id][b] = std::max(0.0f, material.transmission[b]);
+            prep.attenuationPerMeter[id][b] = std::max(0.0f, material.attenuationPerMeter[b]);
+        }
+        prep.transmissionProb[id] = ComputeTransmissionProb(
+            cfg.enableTransmission, prep.reflectedEnergy[id], prep.transmissionEnergy[id]);
         prep.clampedScattering[id] = std::clamp(material.scattering, 0.0f, 1.0f);
     }
 
     // Same out-of-range object as AcousticMaterialLibrary::GetMaterial.
     const AcousticMaterial& fallback = materials.GetMaterial(static_cast<uint32_t>(materialCount));
     prep.fallbackReflected = fallback.ReflectedEnergy();
+    for (size_t b = 0; b < OctaveBands::Count; ++b) {
+        prep.fallbackTransmission[b] = std::max(0.0f, fallback.transmission[b]);
+        prep.fallbackAttenuation[b] = std::max(0.0f, fallback.attenuationPerMeter[b]);
+    }
+    prep.fallbackTransProb = ComputeTransmissionProb(
+        cfg.enableTransmission, prep.fallbackReflected, prep.fallbackTransmission);
     prep.fallbackScattering = std::clamp(fallback.scattering, 0.0f, 1.0f);
     return prep;
 }
@@ -789,9 +821,8 @@ static void TraceRayRangeSse2Impl(
     const bool hasAirAbsorption = cfg.airAbsorption.MaxEnergy() > 0.0f;
     const bool skipDirectOnBounce0 = cfg.enableDirectSound && (source.pattern == Source::Pattern::Omni);
 
-    SimulationPrep prep;
+    SimulationPrep prep = PrepareSimulation(receiver, cfg, materials);
     if constexpr (CacheAcoustics) {
-        prep = PrepareSimulation(receiver, cfg, materials);
 #if ACOUSTICS_HAS_SSE2
         using simd::Float4;
         for (int band : {0, 4})
@@ -832,13 +863,18 @@ static void TraceRayRangeSse2Impl(
 
         ++outStats.segments;
 
-        if (!skipDirectOnBounce0 || ray.bounceCount > 0) {
+        if (!ray.inWall && (!skipDirectOnBounce0 || ray.bounceCount > 0)) {
             ACOUSTICS_PROFILE_PHASE(receiver);
             CheckReceiver(ray, segment, receiverCache, cfg, outEchogram, outStats);
         }
 
         ray.Advance(segment);
-        if constexpr (!CacheAcoustics) {
+        if (ray.inWall) {
+            const OctaveBands& wallAtten = (ray.wallMaterialId < prep.attenuationPerMeter.size())
+                ? prep.attenuationPerMeter[ray.wallMaterialId]
+                : prep.fallbackAttenuation;
+            ray.energy = AttenuateSse2(ray.energy, segment, wallAtten);
+        } else if constexpr (!CacheAcoustics) {
             if (hasAirAbsorption)
                 ray.energy = AttenuateSse2(ray.energy, segment, cfg.airAbsorption);
         }
@@ -848,46 +884,69 @@ static void TraceRayRangeSse2Impl(
             return false;
         }
 
+        const bool wasInWall = ray.inWall;
+        if (ray.inWall) {
+            ray.inWall = false;
+            ray.origin += ray.direction * cfg.rayOffset;
+            return true;
+        }
+
         ++outStats.surfaceHits;
 
         if (ray.bounceCount >= cfg.maxBounces) {
             return false;
         }
 
-        // Draw fixed 4 random values per bounce to match SimdRng8 stream parity.
+        // Draw fixed 5 random values per bounce to match SimdRng8 stream parity.
         const float xiScatter = rng.NextFloat();
         const float xi1 = rng.NextFloat();
         const float xi2 = rng.NextFloat();
         const float xiRR = rng.NextFloat();
+        const float xiTrans = rng.NextFloat();
 
-        float scattering;
+        const bool known = hitMaterialId < prep.reflectedEnergy.size();
+        const OctaveBands& reflection = known ? prep.reflectedEnergy[hitMaterialId] : prep.fallbackReflected;
+        const OctaveBands& transmission = known ? prep.transmissionEnergy[hitMaterialId] : prep.fallbackTransmission;
+        const float pTrans = known ? prep.transmissionProb[hitMaterialId] : prep.fallbackTransProb;
+        const float scattering = known ? prep.clampedScattering[hitMaterialId] : prep.fallbackScattering;
+
         if constexpr (CacheAcoustics) {
-            const bool known = hitMaterialId < prep.reflectedEnergy.size();
-            const OctaveBands& reflection = known ? prep.reflectedEnergy[hitMaterialId] : prep.fallbackReflected;
-            scattering = known ? prep.clampedScattering[hitMaterialId] : prep.fallbackScattering;
+            if (hasAirAbsorption && !wasInWall) {
 #if ACOUSTICS_HAS_SSE2
-            using simd::Float4;
-            ACOUSTICS_PROFILE_PHASE(attenuation);
-            Float4 lo = Float4::Load(ray.energy.values.data());
-            Float4 hi = Float4::Load(ray.energy.values.data() + 4);
-            if (hasAirAbsorption) {
+                using simd::Float4;
+                ACOUSTICS_PROFILE_PHASE(attenuation);
+                Float4 lo = Float4::Load(ray.energy.values.data());
+                Float4 hi = Float4::Load(ray.energy.values.data() + 4);
                 const Float4 distance = Float4::Set1(-std::max(0.0f, segment));
-                lo = lo * simd::Exp4(Float4::Load(prep.clampedAir.values.data()) * distance);
-                hi = hi * simd::Exp4(Float4::Load(prep.clampedAir.values.data() + 4) * distance);
-            }
-            (lo * Float4::Load(reflection.values.data())).Store(ray.energy.values.data());
-            const Float4 mask = simd::BitCastToFloat(simd::Int4::Set(-1, -1, -1, 0));
-            ((hi * Float4::Load(reflection.values.data() + 4)) & mask).Store(ray.energy.values.data() + 4);
+                (lo * simd::Exp4(Float4::Load(prep.clampedAir.values.data()) * distance)).Store(ray.energy.values.data());
+                const Float4 mask = simd::BitCastToFloat(simd::Int4::Set(-1, -1, -1, 0));
+                ((hi * simd::Exp4(Float4::Load(prep.clampedAir.values.data() + 4) * distance)) & mask).Store(ray.energy.values.data() + 4);
 #else
-            if (hasAirAbsorption)
                 ray.energy = AttenuateSse2(ray.energy, segment, cfg.airAbsorption);
-            ray.energy *= reflection;
 #endif
-        } else {
-            const AcousticMaterial& material = materials.GetMaterial(hitMaterialId);
-            ray.energy *= material.ReflectedEnergy();
-            scattering = std::clamp(material.scattering, 0.0f, 1.0f);
+            }
         }
+
+        if (pTrans > 0.0f && xiTrans < pTrans) {
+            ++outStats.transmissions;
+            ray.energy *= (transmission / pTrans);
+            const float currentMax = MaxEnergy(ray.energy);
+            if (currentMax < rrThreshold) {
+                if (xiRR < cfg.russianRouletteProb) {
+                    ++outStats.russianRouletteKills;
+                    return false;
+                }
+                ray.energy *= rrSurviveScale;
+            }
+            ray.inWall = true;
+            ray.wallMaterialId = hitMaterialId;
+            ray.origin += ray.direction * cfg.rayOffset;
+            ++ray.bounceCount;
+            return true;
+        }
+
+        const float reflScale = (pTrans > 0.0f) ? (1.0f / (1.0f - pTrans)) : 1.0f;
+        ray.energy *= (reflection * reflScale);
 
         const glm::vec3 normal = SafeUnit(
             glm::dot(hitNormal, ray.direction) < 0.0f ? hitNormal : -hitNormal,
@@ -1129,18 +1188,31 @@ void TraceScalarRange(
 
             ++stats.segments;
 
-            if (!cfg.enableDirectSound ||
+            if (!ray.inWall && (!cfg.enableDirectSound ||
                 source.pattern != Source::Pattern::Omni ||
-                ray.bounceCount > 0) {
+                ray.bounceCount > 0)) {
                 CheckReceiver(ray, segment, prep, echogram, stats);
             }
 
             ray.Advance(segment);
-            ray.energy = AtDistance(ray.energy, segment, prep.clampedAir);
+            if (ray.inWall) {
+                const OctaveBands& wallAtten = (ray.wallMaterialId < prep.attenuationPerMeter.size())
+                    ? prep.attenuationPerMeter[ray.wallMaterialId]
+                    : prep.fallbackAttenuation;
+                ray.energy = AtDistance(ray.energy, segment, wallAtten);
+            } else {
+                ray.energy = AtDistance(ray.energy, segment, prep.clampedAir);
+            }
 
             if (!hit.HasHit()) {
                 ++stats.escaped;
                 break;
+            }
+
+            if (ray.inWall) {
+                ray.inWall = false;
+                ray.origin += ray.direction * cfg.rayOffset;
+                continue;
             }
 
             ++stats.surfaceHits;
@@ -1153,35 +1225,56 @@ void TraceScalarRange(
             const OctaveBands& reflected = knownMaterial
                 ? prep.reflectedEnergy[hit.materialId]
                 : prep.fallbackReflected;
+            const OctaveBands& transmission = knownMaterial
+                ? prep.transmissionEnergy[hit.materialId]
+                : prep.fallbackTransmission;
+            const float pTrans = knownMaterial
+                ? prep.transmissionProb[hit.materialId]
+                : prep.fallbackTransProb;
             const float scattering = knownMaterial
                 ? prep.clampedScattering[hit.materialId]
                 : prep.fallbackScattering;
 
-            ray.energy *= reflected;
+            const float xiScatter = rng.NextFloat();
+            const float xi1 = rng.NextFloat();
+            const float xi2 = rng.NextFloat();
+            const float xiRR = rng.NextFloat();
+            const float xiTrans = rng.NextFloat();
+
+            if (pTrans > 0.0f && xiTrans < pTrans) {
+                ++stats.transmissions;
+                ray.energy *= (transmission / pTrans);
+                const float currentMax = MaxEnergy(ray.energy);
+                if (currentMax < energyCutoff) {
+                    if (xiRR < cfg.russianRouletteProb) {
+                        ++stats.russianRouletteKills;
+                        break;
+                    }
+                    ray.energy *= (1.0f / (1.0f - cfg.russianRouletteProb));
+                }
+                ray.inWall = true;
+                ray.wallMaterialId = hit.materialId;
+                ray.origin += ray.direction * cfg.rayOffset;
+                ++ray.bounceCount;
+                continue;
+            }
+
+            const float reflScale = (pTrans > 0.0f) ? (1.0f / (1.0f - pTrans)) : 1.0f;
+            ray.energy *= (reflected * reflScale);
 
             const glm::vec3 normal = SafeUnit(
                 glm::dot(hit.normal, ray.direction) < 0.0f ? hit.normal : -hit.normal,
                 {0, 1, 0}
             );
             const glm::vec3 specularDir = glm::reflect(ray.direction, normal);
-            const bool isDiffuse = rng.NextFloat() < scattering;
-            glm::vec3 nextDirection = specularDir;
-            float roulette = 0.0f;
-            if constexpr (MatchedDraws) {
-                const float xi1 = rng.NextFloat();
-                const float xi2 = rng.NextFloat();
-                roulette = rng.NextFloat();
-                if (isDiffuse)
-                    nextDirection = SampleCosineHemisphere(normal, xi1, xi2);
-            } else if (isDiffuse) {
-                const float xi1 = rng.NextFloat();
-                const float xi2 = rng.NextFloat();
-                nextDirection = SampleCosineHemisphere(normal, xi1, xi2);
-            }
+            const bool isDiffuse = xiScatter < scattering;
+            const glm::vec3 nextDirection = isDiffuse
+                ? SampleCosineHemisphere(normal, xi1, xi2)
+                : specularDir;
 
             const float currentMax = MaxEnergy(ray.energy);
             if (currentMax < energyCutoff) {
-                if ((MatchedDraws ? roulette : rng.NextFloat()) < cfg.russianRouletteProb) {
+                if (xiRR < cfg.russianRouletteProb) {
                     ++stats.russianRouletteKills;
                     break;
                 }
