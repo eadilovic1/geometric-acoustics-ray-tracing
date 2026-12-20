@@ -52,6 +52,11 @@ add_library(${PROJECT_NAME} STATIC
         
         opengl/acoustics/BVH.cpp
         opengl/acoustics/CpuCapabilities.cpp
+        opengl/acoustics/StreamingFFT.cpp
+        opengl/acoustics/LiveSpace.cpp
+        opengl/acoustics/LiveAudio.cpp
+        opengl/acoustics/SoundSources.cpp
+        opengl/acoustics/SourceResponses.cpp
         opengl/acoustics/AcousticSimulation.cpp
         opengl/acoustics/AcousticSimulationAVX2.cpp
         opengl/acoustics/DirectSound.cpp
@@ -134,10 +139,22 @@ if(TARGET assimp::assimp)
 endif()
 
 if(WIN32)
-    target_link_libraries(${PROJECT_NAME} PUBLIC winmm)
+    target_link_libraries(${PROJECT_NAME} PUBLIC winmm avrt)
 endif()
 
 # Koraci 5 i 6: zaseban test, bez izmjene TestApp-a i koraka 1-4.
+add_executable(StreamingTests opengl/acoustics/StreamingTests.cpp)
+target_link_libraries(StreamingTests PRIVATE RendererLib)
+if(WIN32)
+    target_link_libraries(StreamingTests PRIVATE psapi)
+endif()
+add_test(NAME StreamingTests COMMAND StreamingTests)
+
+add_executable(LiveAudioTests opengl/acoustics/LiveAudioTests.cpp)
+target_link_libraries(LiveAudioTests PRIVATE RendererLib)
+add_test(NAME LiveAudioTests COMMAND LiveAudioTests)
+set_tests_properties(LiveAudioTests PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
 add_executable(AcousticsStepTests
     opengl/acoustics/AcousticsStepTests.cpp
 )
@@ -159,13 +176,17 @@ if(ACOUSTICS_ENABLE_CUDA)
     set_target_properties(AcousticsCudaKernels PROPERTIES
         CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES CUDA_RUNTIME_LIBRARY Shared
     )
-    target_compile_options(AcousticsCudaKernels PRIVATE "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false>")
+    target_compile_options(AcousticsCudaKernels PRIVATE "$<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false;-Xptxas=-v>")
     target_sources(${PROJECT_NAME} PRIVATE
         ${acoustics_cuda_dir}/CudaScene.cpp
         ${acoustics_cuda_dir}/CudaBackend.cpp
+        ${acoustics_cuda_dir}/CudaFrames.cpp
     )
     target_compile_definitions(${PROJECT_NAME} PRIVATE ACOUSTICS_HAS_CUDA=1)
     target_link_libraries(${PROJECT_NAME} PRIVATE AcousticsCudaKernels CUDA::cudart)
+
+    add_executable(AcousticsFrameBench ${acoustics_cuda_dir}/AcousticsFrameBench.cpp)
+    target_link_libraries(AcousticsFrameBench PRIVATE ${PROJECT_NAME} CUDA::cudart)
 
     add_executable(AcousticsCudaTests
         ${acoustics_cuda_dir}/AcousticsCudaTests.cpp

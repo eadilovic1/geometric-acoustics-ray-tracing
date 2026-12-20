@@ -1,0 +1,4 @@
+test,status,device,log
+AcousticsCudaTests,NOT_RUN,,
+cuda,NOT_RUN,,
+cuda-optimized,NOT_RUN,,

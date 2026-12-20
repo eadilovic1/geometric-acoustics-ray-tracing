@@ -1,0 +1,50 @@
+{
+  "device": "Tesla T4",
+  "sm": "75",
+  "validation": [
+    {
+      "test": "AcousticsCudaTests",
+      "status": "PASS",
+      "device": "Tesla T4",
+      "log": "AcousticsCudaTests.log"
+    },
+    {
+      "test": "all",
+      "status": "PASS",
+      "device": "Tesla T4",
+      "log": "all.log"
+    },
+    {
+      "test": "cuda",
+      "status": "PASS",
+      "device": "Tesla T4",
+      "log": "cuda.log"
+    },
+    {
+      "test": "cuda-optimized",
+      "status": "PASS",
+      "device": "Tesla T4",
+      "log": "cuda-optimized.log"
+    }
+  ],
+  "benchmark_exit": 0,
+  "render": "PENDING_RENDER_VALIDATION",
+  "audio": "PENDING_USER_AUDIO_TEST",
+  "active_frames": 12288,
+  "over_1ms": 7817,
+  "max_ms": 2.30442,
+  "cold_over_1ms": 2831,
+  "live_last": {
+    "frame": 599.0,
+    "elapsed_ms": 9983.41,
+    "revision": 506.0,
+    "age_ms": 1550.0,
+    "updates": 9.0,
+    "gpu_frames": 594.0,
+    "over": 583.0,
+    "discarded": 0.0,
+    "direct": 595.0,
+    "rebuilds": 1.0
+  },
+  "live_ir_hz": 0.9014955811691596
+}

@@ -1,0 +1,2 @@
+block,internal,winmm,seconds,mean_us,p95_us,p99_us,max_us,underruns,dsp_late,callback_late,gap_us,cpu_pct,peak_KiB,max_age_ms,updates,cursor0,cursor1,cursor2,cursor3,exit
+512,3,3,30,1183.3,1893,2254,3160,0,0,0,1052083,12.7995,879684,1292,222,1442304,1442304,1442304,1442304,0

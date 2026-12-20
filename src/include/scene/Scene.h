@@ -1,5 +1,6 @@
 #pragma once
 
+#include "acoustics/SoundSources.h"
 #include "core/IInputProvider.h"
 #include "core/Camera.h"
 #include "core/CameraController.h"
@@ -27,6 +28,9 @@ public:
     }
 
     virtual ~Scene() = default;
+
+    acoustics::SoundSources& GetSoundSources() { return m_soundSources; }
+    const acoustics::SoundSources& GetSoundSources() const { return m_soundSources; }
 
     /// Returns the name of the scene for display in UI.
     virtual const std::string &GetName() const { return m_sceneName; }
@@ -143,11 +147,13 @@ private:
     std::shared_ptr<ReflectionProbe> m_reflectionProbe;
     bool                 m_skyboxVisible = true;
     LightEnvironment     m_lights;
+    acoustics::SoundSources m_soundSources;
     std::vector<RenderItem> m_objects;
     glm::vec4 m_clearColor = {0.08f, 0.09f, 0.12f, 1.0f};
     std::string m_sceneName = "Untitled Scene";
     mutable bool m_reportedInvalidLights = false;
 
+    friend class IntegratedProbe;
     friend class Application;
     friend class RendererUI;
 };

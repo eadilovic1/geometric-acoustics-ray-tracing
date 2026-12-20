@@ -1,6 +1,8 @@
 #include "acoustics/AcousticGeometry.h"
 #include "acoustics/AcousticSimulation.h"
 #include "acoustics/AudioEngine.h"
+#include "acoustics/SourceResponses.h"
+#include "scene/LightEnvironment.h"
 #include "acoustics/BVH.h"
 #include "acoustics/BandpassFilter.h"
 #include "acoustics/CpuCapabilities.h"
@@ -18,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -1758,7 +1761,8 @@ bool SameTraceStats(const acoustics::TraceStats& a, const acoustics::TraceStats&
         && a.rightEarHits == b.rightEarHits
         && a.headOcclusions == b.headOcclusions
         && a.escaped == b.escaped
-        && a.russianRouletteKills == b.russianRouletteKills;
+        && a.russianRouletteKills == b.russianRouletteKills
+        && a.transmissions == b.transmissions;
 }
 
 double SumEchogramEnergy(const acoustics::Echogram& echogram) {
@@ -1787,6 +1791,213 @@ bool EchogramsIdentical(const acoustics::Echogram& a, const acoustics::Echogram&
         }
     }
     return true;
+}
+
+void TestSoundSourceLifetime() {
+    using namespace acoustics;
+    LightEnvironment lights;
+    lights.AddPointLight(PointLight{});
+    lights.AddSpotLight(SpotLight{});
+    SoundSources legacy;
+    legacy.ImportLightsOnce(lights);
+    const SourceId first = legacy.begin()->first;
+    const SourceId second = std::next(legacy.begin())->first;
+    lights.Clear();
+    legacy.At(second).position = {2, 3, 4};
+    legacy.ImportLightsOnce(lights);
+    Expect(legacy.size() == 2 && legacy.At(first).pattern == Source::Pattern::Omni &&
+           legacy.At(second).pattern == Source::Pattern::Cone,
+           "Legacy lights imported once and independent after clearing lights");
+
+    legacy.Remove(first);
+    const auto replacement = legacy.Add(SoundSource{});
+    Expect(first != replacement && second != replacement &&
+           legacy.At(second).position == glm::vec3(2, 3, 4), "Remove/add preserves other IDs and poses");
+    legacy.Remove(second);
+    legacy.Remove(replacement);
+    lights.AddPointLight(PointLight{});
+    legacy.ImportLightsOnce(lights);
+    Expect(legacy.empty(), "Deleting all sources does not trigger another light import");
+
+    SoundSources explicitScene;
+    SoundSource parallel;
+    parallel.pattern = Source::Pattern::Parallel;
+    parallel.direction = {2, 0, 0};
+    parallel.dryWavPath = "custom.wav";
+    const auto id = explicitScene.Add(parallel);
+    explicitScene.ImportLightsOnce(lights);
+    const auto emitted = explicitScene.At(id).ToEmitter(0.001f);
+    Expect(explicitScene.size() == 1 && id != first && emitted.direction == glm::vec3(1, 0, 0) &&
+           Near(emitted.position.x, -emitted.emitterRadius - 0.001, 1e-5) &&
+           explicitScene.At(id).dryWavPath == parallel.dryWavPath,
+           "Explicit scene sources override lights and preserve Parallel offset");
+}
+
+void TestSourceMix() {
+    using namespace acoustics;
+    const BVH bvh;
+    AcousticMaterialLibrary materials;
+    Simulator simulator(bvh, materials);
+    Receiver listener;
+    listener.headShadow = false;
+    Settings cfg;
+    cfg.maxDuration = 0.02f;
+    cfg.enableDirectSound = true;
+    cfg.raysPerSource = 64;
+    cfg.maxBounces = 0;
+    cfg.airAbsorption = OctaveBands::Zero();
+    Source nearSource;
+    nearSource.position = {1, 0, 0};
+    Source louder = nearSource;
+    louder.power = OctaveBands(4.0f);
+    Source farSource = nearSource;
+    farSource.position.x = 2;
+    Echogram sum(cfg.maxDuration);
+    SourceResponses responses;
+    TraceSources(simulator, {{51, nearSource}, {13, farSource}}, listener, sum, responses, cfg);
+    const auto& nearEcho = responses.at(51).echogram;
+    const auto& farEcho = responses.at(13).echogram;
+    const auto arrival = [&](float distance) {
+        return static_cast<size_t>(distance / cfg.speedOfSound * sum.sampleRate);
+    };
+    const auto r = arrival(1 - listener.earSpacing / 2);
+    const auto l = arrival(1 + listener.earSpacing / 2);
+    const auto f = arrival(2 - listener.earSpacing / 2);
+    const auto ratio = std::pow((2 - listener.earSpacing / 2) / (1 - listener.earSpacing / 2), 2);
+    bool ears = r < l;
+    for (size_t b = 0; b < OctaveBands::Count; ++b) {
+        ears &= nearEcho.right[r][b] > nearEcho.left[l][b] && nearEcho.left[l][b] > 0 &&
+                nearEcho.left[r][b] == 0 && farEcho.right[f][b] > 0 &&
+                Near(nearEcho.right[r][b] / farEcho.right[f][b], ratio, 1e-4);
+    }
+    Expect(ears, "Per-ID direct arrival, ear asymmetry and inverse square falloff in all bands");
+
+    TraceSources(simulator, {{51, nearSource}, {13, louder}}, listener, sum, responses, cfg);
+    const auto ir = responses.at(51).Impulse();
+    const auto loud = responses.at(13).Impulse();
+    const MonoAudio pulse{48000, {1}};
+    const auto mix = MixResponses(responses, {{51, &pulse}, {13, &pulse}});
+    bool linear = ir.ok && loud.ok && mix.ok && mix.audio.left.size() == ir.audio.left.size();
+    double energy = 0;
+    for (size_t i = 0; linear && i < ir.audio.left.size(); ++i) {
+        linear &= Near(loud.audio.left[i], 2 * ir.audio.left[i], 1e-7) &&
+                  Near(loud.audio.right[i], 2 * ir.audio.right[i], 1e-7) &&
+                  Near(mix.audio.left[i], 3 * ir.audio.left[i], 1e-7) &&
+                  Near(mix.audio.right[i], 3 * ir.audio.right[i], 1e-7);
+        energy += std::abs(ir.audio.left[i]);
+    }
+    Expect(linear && energy > 0, "Shared clip mixed as two IRs with 4x power and 2x amplitude");
+    const MonoAudio delay{48000, {0, 1}};
+    const auto shifted = MixResponses(responses, {{13, &delay}, {51, &pulse}});
+    bool routed = shifted.ok && shifted.audio.left.size() == ir.audio.left.size() + 1;
+    for (size_t i = 1; routed && i < ir.audio.left.size(); ++i) {
+        routed &= Near(shifted.audio.left[i], ir.audio.left[i] + loud.audio.left[i-1], 1e-7) &&
+                  Near(shifted.audio.right[i], ir.audio.right[i] + loud.audio.right[i-1], 1e-7);
+    }
+    Expect(routed && !MixResponses(responses, {{51, &pulse}}).ok,
+           "Clip lookup by ID, unequal lengths and missing input detection");
+    for (SourceId invalid : {0u, 51u}) {
+        bool rejected = false;
+        try {
+            TraceSources(simulator, {{51, nearSource}, {invalid, louder}}, listener, sum, responses, cfg);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        Expect(rejected, "Reject reserved or duplicate ID before tracing");
+    }
+}
+
+void TestSourceBackends() {
+    using namespace acoustics;
+    AcousticMaterialLibrary materials;
+    const auto wall = materials.RegisterMaterial({"Diffuse room", OctaveBands(0.2f), 1.0f});
+    AcousticSceneGeometry room;
+    room.AddShoeboxRoom({8, 4, 8}, wall, wall, wall, {0, 2, 0});
+    BVH bvh;
+    bvh.Build(room);
+    const auto revision = bvh.Revision();
+    Simulator simulator(bvh, materials);
+    Receiver listener;
+    listener.headCenter = {0, 1.5f, 0};
+    listener.earRadius = 0.12f;
+    Settings cfg;
+    cfg.enableDirectSound = true;
+    cfg.raysPerSource = 4096;
+    cfg.maxDuration = 0.08f;
+    cfg.matchSimdRandomDraws = true;
+    cfg.numThreads = 4;
+    const std::vector<IdentifiedSource> original{
+        {71, Source{.position = {-1, 1.5f, 0}}},
+        {11, Source{.position = {1, 1.5f, 0}}},
+        {49, Source{.position = {0, 1.5f, -2}}},
+        {2, Source{.position = {0, 1.5f, 2}}}
+    };
+    const auto run = [&](ExecutionBackend backend, bool parallel) {
+        cfg.backend = backend;
+        cfg.enableOpenMP = parallel;
+        const auto label = std::string(ExecutionBackendName(backend)) + (parallel ? " OpenMP" : "");
+        Echogram combined(cfg.maxDuration);
+        SourceResponses results;
+        for (size_t count : {1u, 2u, 4u}) {
+            const std::vector<IdentifiedSource> subset(original.begin(), original.begin() + count);
+            const auto stats = TraceSources(simulator, subset, listener, combined, results, cfg);
+            Echogram expected(cfg.maxDuration);
+            TraceStats totals{};
+            bool separate = results.size() == count;
+            for (const auto& src : subset) {
+                const auto& response = results.at(src.id);
+                separate &= response.stats.emitted == cfg.raysPerSource && response.HasEnergy();
+                expected.MergeFrom(response.echogram);
+                totals += response.stats;
+            }
+            Expect(separate && stats.emitted == count * cfg.raysPerSource &&
+                   SameTraceStats(stats, totals) && EchogramsIdentical(combined, expected) &&
+                   ResolveExecutionBackend(backend) == backend &&
+                   (!parallel || simulator.LastActiveThreads() == 4),
+                   label + " isolated responses and N rays per source, count=" + std::to_string(count));
+        }
+        auto changed = original;
+        changed.front().emitter.position.x = -3;
+        std::reverse(changed.begin(), changed.end());
+        SourceResponses moved;
+        TraceSources(simulator, changed, listener, combined, moved, cfg);
+        bool isolated = true;
+        for (const auto& src : original) {
+            const auto& previous = results.at(src.id).echogram;
+            isolated &= EchogramsIdentical(previous, moved.at(src.id).echogram) == (src.id != 71);
+        }
+        TraceSources(simulator, {original[2]}, listener, combined, moved, cfg);
+        Expect(isolated && moved.size() == 1 &&
+               EchogramsIdentical(combined, results.at(49).echogram) && bvh.Revision() == revision,
+               label + " move, reorder and solo preserve unrelated responses and geometry");
+
+        // Direct-only comparison with the legacy multi-source entry point is
+        // independent of its order-dependent RNG and of the SIMD math path.
+        auto direct = cfg;
+        direct.maxBounces = 0;
+        std::vector<Source> emitters;
+        for (const auto& src : original) emitters.push_back(src.emitter);
+        Echogram legacy(cfg.maxDuration);
+        simulator.Run(emitters, listener, legacy, direct);
+        TraceSources(simulator, original, listener, combined, results, direct);
+        Expect(EchogramsIdentical(legacy, combined), label + " direct sound counted exactly once");
+        return results;
+    };
+    const auto reference = run(ExecutionBackend::Serial, false);
+    for (const auto backend : {ExecutionBackend::Serial, ExecutionBackend::Sse2, ExecutionBackend::Avx2}) {
+        if (ResolveExecutionBackend(backend) != backend) continue;
+        for (const bool parallel : {false, true}) {
+#if !defined(ACOUSTICS_HAS_OPENMP)
+            if (parallel) continue;
+#endif
+            if (!parallel && backend == ExecutionBackend::Serial) continue;
+            const auto actual = run(backend, parallel);
+            bool equal = true;
+            for (const auto& [id, item] : actual)
+                equal &= EchogramsIdentical(item.echogram, reference.at(id).echogram);
+            Expect(equal, "Per-source direct sound parity with Serial");
+        }
+    }
 }
 
 void TestOpenMPRayDistribution() {
@@ -2120,6 +2331,55 @@ void TestWallTransmissionAndThickness() {
     listener.right = {0.0f, 0.0f, -1.0f};
     listener.earRadius = 0.25f;
 
+    // A transmitted emitter and a visible emitter share the same wall and listener.
+    // Compare energy per ear and band including the reflected contribution.
+    const auto slab = buildWallBvh(0.05f, wallMat);
+    acoustics::Simulator separatedSim(slab, mats);
+    acoustics::Source visible = src;
+    visible.position = {2.0f, 0.0f, 0.0f};
+    const std::vector<acoustics::IdentifiedSource> pair{{1, src}, {27, visible}};
+    acoustics::Settings paired;
+    paired.matchSimdRandomDraws = true;
+    paired.enableDirectSound = true;
+    paired.maxBounces = 4;
+    paired.maxDuration = 0.04f;
+    paired.numThreads = 4;
+    acoustics::Echogram sum(paired.maxDuration);
+    acoustics::SourceResponses reference;
+    acoustics::TraceSources(separatedSim, pair, listener, sum, reference, paired);
+    const auto integrate = [](const auto& bins, size_t band) {
+        double energy = 0;
+        for (const auto& bin : bins) energy += bin[band];
+        return energy;
+    };
+    for (auto backend : {acoustics::ExecutionBackend::Serial, acoustics::ExecutionBackend::Sse2,
+                         acoustics::ExecutionBackend::Avx2}) {
+        if (acoustics::ResolveExecutionBackend(backend) != backend) continue;
+        for (bool parallel : {false, true}) {
+#if !defined(ACOUSTICS_HAS_OPENMP)
+            if (parallel) continue;
+#endif
+            paired.backend = backend;
+            paired.enableOpenMP = parallel;
+            acoustics::SourceResponses actual;
+            const auto stats = acoustics::TraceSources(separatedSim, pair, listener, sum, actual, paired);
+            bool parity = stats.emitted == 2 * paired.raysPerSource &&
+                          actual.at(1).stats.transmissions > 0 && actual.at(1).HasEnergy() &&
+                          actual.at(27).stats.surfaceHits > 0;
+            for (const auto& [id, response] : actual) {
+                const auto& expected = reference.at(id).echogram;
+                for (size_t band = 0; band < OctaveBands::Count; ++band) {
+                    const double left = integrate(expected.left, band);
+                    const double right = integrate(expected.right, band);
+                    parity &= Near(integrate(response.echogram.left, band), left, 1e-9 + 2e-4 * left);
+                    parity &= Near(integrate(response.echogram.right, band), right, 1e-9 + 2e-4 * right);
+                }
+            }
+            Expect(parity, std::string(acoustics::ExecutionBackendName(backend)) +
+                   (parallel ? " OpenMP" : "") + " two-source wall energy parity by ear and band");
+        }
+    }
+
     auto runWall = [&](float thick, acoustics::ExecutionBackend backend, bool enableTrans) {
         auto bvh = buildWallBvh(thick * 0.5f, wallMat);
         acoustics::Settings cfg;
@@ -2187,6 +2447,9 @@ int main() {
     TestBvh4DeepTreeParity();
     TestSimdRngAndAvx2RayBatch();
     TestAvx2RayRegeneration();
+    TestSoundSourceLifetime();
+    TestSourceMix();
+    TestSourceBackends();
     TestOpenMPRayDistribution();
     TestWallTransmissionAndThickness();
 

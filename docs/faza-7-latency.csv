@@ -1,0 +1,7 @@
+block,internal,winmm,period_ms,capacity_ms,static_p99_mean_ms,static_max_ms,static_late,live_device_test
+1024,4,3,21.333,149.333,3.41,17.5985,0,PHASE4_REFERENCE
+1024,3,3,21.333,128.0,3.41,17.5985,0,NOT_RUN
+1024,4,2,21.333,128.0,3.41,17.5985,0,NOT_RUN
+512,4,3,10.667,74.667,3.66,32.8369,1,NOT_RUN
+256,4,3,5.333,37.333,2.766,12.11,6,NOT_RUN
+128,4,3,2.667,18.667,2.306,4.8081,23,NOT_RUN

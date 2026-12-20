@@ -1,0 +1,2 @@
+status,scene,sources,rays,mode,samples,mean_ms,median_ms,p95_ms,p99_ms,max_ms,over_count,over_pct,rays_per_s,updates_per_s
+NOT_RUN,full,4,2048,adaptive,,,,,,,,,,

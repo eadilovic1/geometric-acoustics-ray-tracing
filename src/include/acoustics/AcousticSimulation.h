@@ -224,7 +224,9 @@ struct Settings {
     void SetAirConditions(const AirConditions& air);
 
     // Omogucava posebno racunanje direktnog zvuka.
-bool enableDirectSound = false;
+    bool enableDirectSound = false;
+    // Live CPU only. Direct Omni/Cone paths are delivered separately to the mixer.
+    bool externalDirect = false;
 
     /// Allow rays to transmit through materials with non-zero transmission
     /// (attenuated by wall thickness via Beer-Lambert law).

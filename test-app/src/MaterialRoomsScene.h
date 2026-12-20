@@ -15,6 +15,7 @@ class Mesh;
 class MaterialRoomsScene final : public Scene
 {
 public:
+    static AcousticSceneGeometry HeadlessGeometry();
     bool Setup();
     float GetEnclosedAcousticVolume() const override;
     void OnUpdate(float deltaTime, IInputProvider& input) override;
