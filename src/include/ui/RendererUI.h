@@ -3,15 +3,17 @@
 #include <cstddef>
 #include <map>
 #include <memory>
+#include <future>
 #include <optional>
 #include <string>
 #include <vector>
 #include <algorithm>
 #include "acoustics/AcousticSimulation.h"
-#include "acoustics/AudioEngine.h"
+#include "acoustics/SourceResponses.h"
 #include "acoustics/RoomMetrics.h"
 #include "core/IBLDebugMode.h"
 
+namespace acoustics::live { struct Session; struct Model; class Space; }
 class Scene;
 class MeshBuffer;
 class Renderer;
@@ -87,19 +89,7 @@ public:
     bool showHelpWindow = false;
     bool showSidebar = true;
 
-    struct AcousticSoundSource {
-        std::string name;
-        bool enabled = true;
-        acoustics::Source::Pattern pattern = acoustics::Source::Pattern::Omni;
-        glm::vec3 position{0.0f, 1.5f, 0.0f};
-        glm::vec3 direction{0.0f, 0.0f, -1.0f};
-        float coneInnerDeg = 22.0f;
-        float coneOuterDeg = 50.0f;
-        float intensity = 3.5f;
-        glm::vec3 color{1.0f, 0.72f, 0.22f};
-        std::string dryWavPath = "assets/audio/PhoneSound_5s_mono.wav";
-        bool useCustomWavPath = false;
-    };
+    using AcousticSoundSource = acoustics::SoundSource;
 
 private:
     // Viewport rect in framebuffer pixels (updated every Draw call).
@@ -119,6 +109,7 @@ private:
         float enclosedVolume = 0.0f;
         std::array<float, OctaveBands::Count> sabineRt60{};
         std::array<float, OctaveBands::Count> eyringRt60{};
+        acoustics::SourceId plottedSource = 0;
         int plottedEchoBand = -1;
         std::vector<float> leftEchoPeaks;
         std::vector<float> rightEchoPeaks;
@@ -127,12 +118,29 @@ private:
         double traceMilliseconds = 0.0;
         int activeThreads = 1;
         acoustics::ExecutionBackend resolvedBackend = acoustics::ExecutionBackend::Serial;
-        std::vector<AcousticSoundSource> activeSources;
+        acoustics::SourceResponses responses;
+        std::map<acoustics::SourceId, std::string> audioPaths;
     };
 
+    // Destroy the device and playout before their spatial effect.
+    std::unique_ptr<acoustics::live::Space> liveSpace_;
+    std::unique_ptr<acoustics::live::Session> live_;
+    std::future<void> retiring_;
+    std::shared_ptr<acoustics::live::Model> liveModel_;
+    uint64_t liveRevision_ = 0, materialRevision_ = 0;
+    bool lowLatency_=false;
+    int liveBlockIndex_=0, liveTargetIndex_=2;
+    int liveHz_ = 8, liveRays_ = 2048, fadeMs_ = 35, liveBackend_ = 0;
+    bool liveOpenMP_ = false, liveDiagnostics_ = false;
+    acoustics::SourceId movingId_ = 0;
+    float lastOffset_ = 0;
+    void StopLive();
+    void UpdateLive(Scene& scene);
+    bool liveMode_ = false, liveLoop_ = true;
+    float liveCaptureCm_ = 7.5f;
+    float liveMaster_ = 0.5f;
+    std::string liveError_;
     const Scene *m_acousticScene = nullptr;
-    const Scene *m_acousticSourcesScene = nullptr;
-    std::vector<AcousticSoundSource> m_acousticSources;
     std::vector<std::string> m_acousticAudioFiles;
     
 acoustics::Settings m_acousticSettings = [] {
@@ -178,6 +186,7 @@ acoustics::Settings m_acousticSettings = [] {
 
         bool operator==(const AcousticMeshInput&) const = default;
     };
+    std::vector<AcousticMeshInput> liveInputs_;
     std::vector<AcousticMeshInput> m_cachedAcousticInputs;
     std::unique_ptr<AcousticSceneGeometry> m_cachedAcousticGeometry;
     std::unique_ptr<BVH> m_cachedAcousticBvh;
@@ -231,10 +240,9 @@ acoustics::Settings m_acousticSettings = [] {
     void DrawAcousticMetrics(const AcousticRun &run);
     void ResetAcousticAudio();
     void RefreshAcousticAudioFiles();
-    void InitAcousticSourcesFromLights(const class LightEnvironment &lights);
     void PlayAcousticResponse();
 
-    bool ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, int soloSourceIndex = -1);
+    bool ExecuteAcousticSimulation(Scene &scene, const FrameSubmission &frame, acoustics::SourceId soloId = 0);
     const acoustics::MonoAudio *LoadDryAudioFile(const std::string &pathStr);
 
     void DrawHelpWindow(int fbWidth, int fbHeight);

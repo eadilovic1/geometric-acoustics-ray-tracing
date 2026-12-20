@@ -1,0 +1,5 @@
+test,status,device,log
+AcousticsCudaTests,PASS,Tesla T4,AcousticsCudaTests.log
+all,PASS,Tesla T4,all.log
+cuda,PASS,Tesla T4,cuda.log
+cuda-optimized,PASS,Tesla T4,cuda-optimized.log

@@ -11,3 +11,9 @@ compile_commands.json
 /assets/models/fbx/bistro_v5_2/
 build-vs2022/
 /scripts/benchmarks/*/__pycache__/
+
+/build/
+/build-*/
+
+/integrated-cpu.csv
+/summary-cpu.csv

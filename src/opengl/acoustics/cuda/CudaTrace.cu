@@ -148,6 +148,7 @@ __device__ void AddCounter(unsigned long long& counter, unsigned long long amoun
 }
 
 __device__ void AddStats(Stats& dst, const Stats& src) {
+    AddCounter(dst.transmissions, src.transmissions);
     AddCounter(dst.emitted, src.emitted);
     AddCounter(dst.segments, src.segments);
     AddCounter(dst.surfaceHits, src.surfaceHits);
@@ -185,79 +186,86 @@ __device__ ClosestHit IntersectDirect(GeometryView geometry, Ray ray, float tMin
     return hit;
 }
 
-template <bool Capture, bool Direct, bool Trim>
-__global__ void TraceKernel(UploadView view, TraceLaunch launch) {
-    const uint64_t thread = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    const auto& cfg = view.parameters;
-    if (thread >= cfg.raysPerSource) return;
-    const auto rayIndex = static_cast<uint32_t>(thread);
-    const Emitter& source = view.emitters[launch.sourceIndex];
-    auto rng = RayRng::Seed(cfg.randomSeed, source.sourceIndex, rayIndex);
-    Bands energy = source.initialEnergy;
-    Ray ray = Emit(source, rayIndex, cfg.raysPerSource, rng, energy);
-
-    DebugSegment* path = nullptr;
-    if constexpr (Capture) {
-        // Same evenly spaced global ray indices as the scalar Simulator.
-        const uint64_t global = launch.firstActiveRay + thread;
-        const uint64_t slot = (global * launch.debugPaths + launch.totalActiveRays - 1) / launch.totalActiveRays;
-        if (slot < launch.debugPaths && slot * launch.totalActiveRays / launch.debugPaths == global) {
-            path = view.output.debugSegments + slot * launch.debugStride;
-        }
-    }
-
-    Stats stats{};
-    stats.emitted = 1;
-    float traveled = 0.0f;
-    for (uint32_t bounce = 0;; ++bounce) {
+// Shared path integrator. A transmission exit costs a segment but no bounce.
+// A true return means the ray needs another dispatch.
+template<bool Capture, bool Direct, bool Trim, unsigned StackSize=TraversalStackCapacity>
+__device__ bool Advance(UploadView view, const Emitter& source, uint32_t rayIndex,
+                        Ray& ray, Bands& energy, RayRng& rng, float& traveled,
+                        uint32_t& wall, uint32_t& bounce, Stats& stats,
+                        DebugSegment* path, unsigned steps) {
+    const auto& cfg=view.parameters;
+    // Each transmission can add one exit segment without consuming a bounce.
+    for (uint32_t segmentIndex=0;segmentIndex<steps; ++segmentIndex) {
         const float remaining = cfg.maxPathLength - traveled;
-        if (remaining <= 0.0f) break;
+        if (remaining <= 0.0f) return false;
 
         const float limit = fminf(remaining, cfg.maxSegmentDistance);
         const auto hit = Direct ? IntersectDirect(view.scene.geometry, ray, cfg.rayOffset, limit)
-                                : IntersectClosest(view.scene.geometry, ray, cfg.rayOffset, limit);
+                                : IntersectClosest<StackSize>(view.scene.geometry, ray, cfg.rayOffset, limit);
         if (hit.status == TraversalStatus::StackOverflow) {
             atomicExch(view.output.traversalError, 1u);
-            return;
+            return false;
         }
         const bool hasHit = hit.status == TraversalStatus::Hit;
         const float segment = hasHit ? hit.triangle.t : limit;
         const Vec3 end = Add(ray.origin, Scale(ray.direction, segment));
         if constexpr (Capture) {
-            if (path != nullptr) path[bounce] = {ray.origin, end, source.sourceIndex, rayIndex, bounce, 1u};
+            if (path != nullptr) path[segmentIndex] = {ray.origin, end, source.sourceIndex, rayIndex, bounce, 1u};
         }
         ++stats.segments;
-        if (!cfg.enableDirectSound || source.pattern != Pattern::Omni || bounce != 0) {
+        const bool separated=cfg.enableDirectSound && (source.pattern==Pattern::Omni ||
+            (cfg.externalDirect && source.pattern==Pattern::Cone));
+        if (wall==InvalidIndex && (!separated || bounce!=0)) {
             Receive<Trim>(view, ray, segment, traveled, energy, stats);
         }
 
         if (!hasHit) {
             ++stats.escaped;
-            break;
+            return false;
+        }
+        traveled += segment;
+        if (wall!=InvalidIndex) {
+            energy=Attenuate(energy,view.scene.materials[wall].attenuation,segment);
+            ray.origin=Add(end,Scale(ray.direction,cfg.rayOffset));
+            wall=InvalidIndex;
+            continue;
         }
         ++stats.surfaceHits;
-        if (bounce == cfg.maxBounces) break;
+        if (bounce == cfg.maxBounces) return false;
 
-        traveled += segment;
+        ++bounce;
         const uint32_t materialIndex = hit.materialId < view.scene.materialCount
             ? hit.materialId : view.scene.materialCount;
         const Material& material = view.scene.materials[materialIndex];
-        energy = MultiplyBands(Attenuate(energy, cfg.airAbsorption, segment), material.reflection);
+        energy=Attenuate(energy,cfg.airAbsorption,segment);
         const Vec3 normal = UnitOr(Dot(hit.normal, ray.direction) < 0.0f ? hit.normal : Scale(hit.normal, -1.0f),
                                    {0, 1, 0});
         const bool diffuse = rng.NextFloat() < material.scattering;
         const float xi1 = rng.NextFloat();
         const float xi2 = rng.NextFloat();
         const float roulette = rng.NextFloat();
+        const float p=cfg.transmission ? material.probability : 0.f;
+        const bool transmit=rng.NextFloat()<p;
+        if (transmit) {
+            ++stats.transmissions;
+            energy=MultiplyBands(energy,ScaleBands(material.transmission,1.f/p));
+        } else {
+            energy=MultiplyBands(energy,ScaleBands(material.reflection,1.f/(1.f-p)));
+        }
 
         if (MaxBand(energy) < source.energyCutoff) {
             if (roulette < cfg.rouletteProbability) {
                 ++stats.russianRouletteKills;
-                break;
+                return false;
             }
             energy = ScaleBands(energy, 1.0f / (1.0f - cfg.rouletteProbability));
         }
 
+        if (transmit) {
+            wall=materialIndex;
+            ray.origin=Add(end,Scale(ray.direction,cfg.rayOffset));
+            continue;
+        }
         Vec3 next = Reflect(ray.direction, normal);
         if (diffuse) {
             const float r = sqrtf(xi1);
@@ -268,15 +276,85 @@ __global__ void TraceKernel(UploadView view, TraceLaunch launch) {
         ray.origin = Add(end, Scale(normal, cfg.rayOffset));
         ray.direction = UnitOr(next, {0, 0, -1});
     }
+    return true;
+}
+
+template<bool Direct,unsigned StackSize>
+__global__ void WaveKernel(UploadView view, WaveLaunch launch) {
+    const unsigned index=blockIdx.x*blockDim.x+threadIdx.x;
+    if (index>=launch.count) return;
+    auto& saved=launch.states[index];
+    if (!launch.first && saved.bounce==InvalidIndex) return;
+    const unsigned n=view.parameters.raysPerSource;
+    const unsigned group=index/n, local=index-group*n;
+    const auto slot=launch.slots[group];
+    const auto& source=view.emitters[slot];
+    view.output.energy+=slot*2*BandCount*view.parameters.binCount;
+    WaveState w;
+    RayRng rng;
+    if (launch.first) {
+        rng=RayRng::Seed(launch.seeds[group],source.sourceIndex,local);
+        w.energy=source.initialEnergy;
+        w.ray=Emit(source,local,n,rng,w.energy);
+        w.traveled=0;
+        w.wall=InvalidIndex;
+        w.bounce=0;
+    } else {
+        w=saved;
+        rng.state=w.rng;
+    }
+    Stats stats{};
+    const bool alive=Advance<false,Direct,false,StackSize>(view,source,local,w.ray,w.energy,
+        rng,w.traveled,w.wall,w.bounce,stats,nullptr,launch.steps);
+    if (alive) {
+        w.rng=rng.state;
+        saved=w;
+    } else saved.bounce=InvalidIndex;
+    // Per-step counters only. No global atomics for unused offline diagnostics.
+    auto& totals=*view.output.stats;
+    AddCounter(totals.emitted,launch.first);
+    AddCounter(totals.segments,stats.segments);
+    AddCounter(totals.transmissions,stats.transmissions);
+    AddCounter(totals.surfaceHits,stats.surfaceHits);
+    if (alive) atomicAdd(launch.survivors,1u);
+}
+
+template <bool Capture, bool Direct, bool Trim>
+__global__ void TraceKernel(UploadView view, TraceLaunch launch) {
+    const uint64_t thread = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const auto& cfg = view.parameters;
+    if (thread >= launch.count) return;
+    const auto rayIndex = launch.offset+static_cast<uint32_t>(thread);
+    const Emitter& source = view.emitters[launch.sourceIndex];
+    auto rng = RayRng::Seed(cfg.randomSeed, source.sourceIndex, rayIndex);
+    Bands energy = source.initialEnergy;
+    Ray ray = Emit(source, rayIndex, cfg.raysPerSource, rng, energy);
+
+    DebugSegment* path = nullptr;
+    if constexpr (Capture) {
+        // Same evenly spaced global ray indices as the scalar Simulator.
+        const uint64_t global = launch.firstActiveRay + rayIndex;
+        const uint64_t slot = (global * launch.debugPaths + launch.totalActiveRays - 1) / launch.totalActiveRays;
+        if (slot < launch.debugPaths && slot * launch.totalActiveRays / launch.debugPaths == global) {
+            path = view.output.debugSegments + slot * launch.debugStride;
+        }
+    }
+
+    Stats stats{};
+    stats.emitted = 1;
+    float traveled = 0.0f;
+    uint32_t wall=InvalidIndex, bounce=0;
+    Advance<Capture,Direct,Trim>(view,source,rayIndex,ray,energy,rng,traveled,
+                                  wall,bounce,stats,path,UINT32_MAX);
     AddStats(*view.output.stats, stats);
 }
 
 template <bool Capture, bool Direct>
 void LaunchWithOutput(UploadView view, TraceLaunch launch, unsigned blocks) {
     if (view.output.ranges) {
-        TraceKernel<Capture, Direct, true><<<blocks, launch.blockSize>>>(view, launch);
+        TraceKernel<Capture, Direct, true><<<blocks, launch.blockSize, 0, launch.stream>>>(view, launch);
     } else {
-        TraceKernel<Capture, Direct, false><<<blocks, launch.blockSize>>>(view, launch);
+        TraceKernel<Capture, Direct, false><<<blocks, launch.blockSize, 0, launch.stream>>>(view, launch);
     }
 }
 
@@ -288,8 +366,24 @@ void LaunchWithTraversal(UploadView view, TraceLaunch launch, unsigned blocks) {
 
 } // namespace
 
+void LaunchWave(UploadView view, WaveLaunch launch, bool direct, unsigned depth) {
+    if (!launch.blockSize || !launch.steps || !launch.count) throw std::invalid_argument("Invalid wave");
+    const unsigned blocks=1+(launch.count-1)/launch.blockSize;
+    if (direct) {
+        WaveKernel<true,64><<<blocks, launch.blockSize, 0, launch.stream>>>(view,launch);
+    } else if (depth<=30) {
+        WaveKernel<false,32><<<blocks, launch.blockSize, 0, launch.stream>>>(view,launch);
+    } else {
+        WaveKernel<false,64><<<blocks, launch.blockSize, 0, launch.stream>>>(view,launch);
+    }
+    CheckCuda(cudaGetLastError(),"CUDA wave launch");
+}
+
 void LaunchTrace(UploadView view, TraceLaunch launch) {
-    const auto blocks = static_cast<unsigned>((static_cast<uint64_t>(view.parameters.raysPerSource)
+    if (!launch.count) launch.count=view.parameters.raysPerSource;
+    if (!launch.blockSize || uint64_t(launch.offset)+launch.count>view.parameters.raysPerSource)
+        throw std::invalid_argument("CUDA ray slice out of range");
+    const auto blocks = static_cast<unsigned>((static_cast<uint64_t>(launch.count)
                                                + launch.blockSize - 1) / launch.blockSize);
     if (launch.debugPaths == 0) {
         LaunchWithTraversal<false>(view, launch, blocks);

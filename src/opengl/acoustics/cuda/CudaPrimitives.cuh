@@ -149,12 +149,13 @@ struct ClosestHit {
     Vec3 normal;
 };
 
+template<unsigned StackSize=TraversalStackCapacity>
 __device__ inline ClosestHit IntersectClosest(GeometryView geometry, Ray ray, float tMin, float tMax) {
     ClosestHit hit{TraversalStatus::Miss, InvalidIndex, 0, {tMax, 0, 0}, {}};
     if (geometry.nodeCount == 0) return hit;
 
     const Vec3 inverse = InverseDirection(ray.direction);
-    uint32_t pending[TraversalStackCapacity];
+    uint32_t pending[StackSize];
     unsigned size = 1;
     pending[0] = 0;
     while (size != 0) {
@@ -176,7 +177,7 @@ __device__ inline ClosestHit IntersectClosest(GeometryView geometry, Ray ray, fl
             continue;
         }
 
-        if (size + 2 > TraversalStackCapacity) {
+        if (size + 2 > StackSize) {
             hit.status = TraversalStatus::StackOverflow;
             return hit;
         }

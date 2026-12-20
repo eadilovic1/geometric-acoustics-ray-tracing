@@ -51,6 +51,8 @@ struct GeometryView {
 struct Material {
     Bands reflection;
     float scattering;
+    Bands transmission, attenuation;
+    float probability;
 };
 
 enum class Pattern : uint32_t { Omni, Cone, Parallel };
@@ -92,6 +94,7 @@ struct Parameters {
     Bands airAbsorption;
     float sampleRate;
     uint32_t binCount;
+    uint32_t transmission, externalDirect;
 };
 
 struct SceneView {
@@ -102,7 +105,7 @@ struct SceneView {
 
 struct Stats {
     unsigned long long emitted, segments, surfaceHits, earHits, leftEarHits, rightEarHits;
-    unsigned long long headOcclusions, escaped, russianRouletteKills;
+    unsigned long long headOcclusions, escaped, russianRouletteKills, transmissions;
 };
 
 struct DebugSegment {
@@ -134,7 +137,7 @@ struct UploadView {
 
 static_assert(sizeof(Node) == 32 && alignof(Node) == 16);
 static_assert(sizeof(Vec3) == 12 && sizeof(Surface) == 16);
-static_assert(sizeof(Bands) == 28 && sizeof(Material) == 32);
+static_assert(sizeof(Bands) == 28 && sizeof(Material) == 92);
 static_assert(std::is_trivial_v<UploadView> && std::is_standard_layout_v<UploadView>);
 static_assert(std::is_trivial_v<Node> && std::is_standard_layout_v<Node>);
 static_assert(std::is_trivially_copyable_v<DebugSegment>);

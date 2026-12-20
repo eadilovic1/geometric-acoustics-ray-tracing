@@ -1054,7 +1054,8 @@ static void TraceRayRangeAvx2Impl(
         settings.russianRouletteProb < 1.0f ? (1.0f / (1.0f - settings.russianRouletteProb)) : 0.0f
     );
     const Float8 offset8 = Float8::Set1(settings.rayOffset);
-    const bool skipDirectOnBounce0 = settings.enableDirectSound && (source.pattern == Source::Pattern::Omni);
+    const bool skipDirectOnBounce0 = settings.enableDirectSound && (source.pattern == Source::Pattern::Omni ||
+        (settings.externalDirect && source.pattern == Source::Pattern::Cone));
     const auto& bvh4Nodes = bvh.GetBVH4Nodes();
     const auto& triPackets = bvh.GetTrianglePackets();
     const auto& multiLeaves = bvh.GetMultiPacketLeaves();

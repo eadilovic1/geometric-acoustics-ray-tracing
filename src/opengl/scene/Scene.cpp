@@ -62,6 +62,7 @@ float Scene::GetCurrentCameraSpeed() const {
 void Scene::InternalUpdate(float deltaTime, IInputProvider& input, int fbWidth, int fbHeight) {
     m_camera.OnResize(fbWidth, fbHeight);
     OnUpdate(deltaTime, input);
+    m_soundSources.ImportLightsOnce(m_lights);
 }
 
 void Scene::BuildSubmission(FrameSubmission& out) const {

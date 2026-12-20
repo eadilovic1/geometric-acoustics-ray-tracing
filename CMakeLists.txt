@@ -14,7 +14,7 @@ if(ACOUSTICS_ENABLE_CUDA)
         message(FATAL_ERROR "ACOUSTICS_ENABLE_CUDA requires nvcc and a supported CUDA host compiler")
     endif()
     enable_language(CUDA)
-    find_package(CUDAToolkit 13.0 REQUIRED)
+    find_package(CUDAToolkit 12.0 REQUIRED)
 endif()
 
 set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}/_deps")

@@ -1,8 +1,10 @@
 #include "CudaPrimitiveProbe.h"
 #include "CudaScene.h"
+#include "CudaFrames.h"
 
 #include "acoustics/AcousticSimulation.h"
 #include "acoustics/SimdRng.h"
+#include "acoustics/SourceResponses.h"
 
 #include <algorithm>
 #include <array>
@@ -306,7 +308,7 @@ void CompareStats(const acoustics::TraceStats& gpu, const acoustics::TraceStats&
     Require(gpu.emitted == cpu.emitted && gpu.segments == cpu.segments && gpu.surfaceHits == cpu.surfaceHits &&
             gpu.earHits == cpu.earHits && gpu.leftEarHits == cpu.leftEarHits && gpu.rightEarHits == cpu.rightEarHits &&
             gpu.headOcclusions == cpu.headOcclusions && gpu.escaped == cpu.escaped &&
-            gpu.russianRouletteKills == cpu.russianRouletteKills, "TraceStats CPU/GPU parity");
+            gpu.russianRouletteKills == cpu.russianRouletteKills && gpu.transmissions == cpu.transmissions, "TraceStats CPU/GPU parity");
 }
 
 struct TraceFixtureResult {
@@ -359,6 +361,199 @@ TraceFixtureResult CompareTrace(const char* label, const BVH& bvh, const Acousti
     return {gpu, energy};
 }
 
+void TestSeparatedSources() {
+    using namespace acoustics;
+    AcousticMaterialLibrary materials;
+    const auto wall = materials.RegisterMaterial({"Reflector", OctaveBands(0.2f), 0.0f});
+    AcousticSceneGeometry room;
+    room.AddShoeboxRoom({8, 4, 8}, wall, wall, wall, {0, 2, 0});
+    BVH bvh;
+    bvh.Build(room);
+    Simulator sim(bvh, materials);
+    Receiver listener;
+    listener.headCenter = {0, 1.5f, 0};
+    const std::vector<IdentifiedSource> sources{
+        {42, Source{.position = {-1, 1.5f, 0}}},
+        {13, Source{.position = {1, 1.5f, 0}}},
+        {33, Source{.position = {0, 1.5f, 2}}},
+        {5, Source{.position = {0, 1.5f, -2}}}
+    };
+    Settings cfg;
+    cfg.raysPerSource = 8192;
+    cfg.enableDirectSound = true;
+    cfg.maxDuration = 0.05f;
+    cfg.maxBounces = 1;
+    cfg.matchSimdRandomDraws = true;
+    cfg.enableTransmission = false;
+    SourceResponses cpu, gpuResults;
+    Echogram expected(cfg.maxDuration), actual(cfg.maxDuration);
+    TraceSources(sim, sources, listener, expected, cpu, cfg);
+    cfg.backend = ExecutionBackend::Cuda;
+    for (bool optimized : {false, true}) {
+        if (optimized) cfg.UseOptimizedCuda();
+        const auto stats = TraceSources(sim, sources, listener, actual, gpuResults, cfg);
+        Require(stats.emitted == 4 * cfg.raysPerSource && gpuResults.size() == 4,
+                "Four separate CUDA sources emit 4N rays");
+        Require(sim.LastCudaTimings().kernelLaunches == 1, "Last source ran on device");
+        for (const auto& [id, response] : gpuResults) {
+            Require(response.stats.emitted == cfg.raysPerSource, "CUDA per-source ray count");
+            CompareEnergy(SumEnergy(response.echogram), SumEnergy(cpu.at(id).echogram),
+                          2e-4, "CUDA per-source energy");
+        }
+        CompareEnergy(SumEnergy(actual), SumEnergy(expected), 2e-4, "CUDA combined energy");
+        auto changing=sources;
+        for (unsigned i=0;i<4;i++) changing.push_back({100+i,sources[i].emitter});
+        for (unsigned n:{8u,4u,2u,1u}) {
+            changing.resize(n);
+            changing.back().emitter.position.z+=.125f;
+            changing.back().emitter.pattern=Source::Pattern::Cone;
+            changing.back().emitter.direction={0,0,1};
+            changing.back().emitter.power=OctaveBands(.4f);
+            auto result=TraceSources(sim,changing,listener,actual,gpuResults,cfg);
+            Require(result.emitted==n*cfg.raysPerSource && gpuResults.size()==n,"Source add/remove");
+            if (n>1) CompareEnergy(SumEnergy(gpuResults.at(42).echogram),SumEnergy(cpu.at(42).echogram),
+                                    2e-4,"Unchanged source");
+        }
+    }
+}
+
+void TestWalls() {
+    using namespace acoustics;
+    AcousticMaterialLibrary materials;
+    const auto glass=materials.RegisterMaterial({"slab",OctaveBands(0.f),0,OctaveBands(1.f),
+        OctaveBands{1,2,3,4,5,6,7}});
+    const auto mixed=materials.RegisterMaterial({"mixed",OctaveBands(.1f),0,OctaveBands(.35f),OctaveBands(2.f)});
+    Receiver listener;
+    listener.headCenter={3,0,0};
+    listener.headShadow=false;
+    Source beam;
+    beam.position={0,0,0};
+    beam.pattern=Source::Pattern::Parallel;
+    beam.direction={1,0,0};
+    beam.emitterRadius=0;
+    Settings cfg;
+    cfg.maxDuration=.03f;
+    cfg.raysPerSource=1;
+    cfg.airAbsorption=OctaveBands(0.f);
+    cfg.enableTransmission=true;
+    cfg.maxBounces=2;
+    BVH tree;
+    auto slab=[&](float thickness,bool second,uint32_t id) {
+        AcousticSceneGeometry g;
+        g.AddBox({1,-2,-2},{1+thickness,2,2},id,false);
+        if (second) g.AddBox({2,-2,-2},{2.1f,2,2},id,false);
+        tree.Build(g);
+        return CompareTrace("Beer-Lambert",tree,materials,{beam},listener,cfg,1,true);
+    };
+    auto thin=slab(.1f,false,glass), thick=slab(.5f,false,glass), pair=slab(.1f,true,glass);
+    Require(thin.stats.transmissions==1 && pair.stats.transmissions==2,"Wall entry/exit count");
+    for (unsigned e=0;e<2;e++) for (unsigned k=0;k<7;k++) {
+        Require(thin.energy[e][k]>0 && pair.energy[e][k]<thin.energy[e][k],"Two walls attenuate");
+        Require(std::abs(thick.energy[e][k]/thin.energy[e][k]-std::exp(-.4*(k+1)))<.001,
+                "Per-band thickness ratio");
+    }
+    cfg.enableTransmission=false;
+    Require(slab(.1f,false,glass).stats.earHits==0,"Disabled transmission");
+    cfg.enableTransmission=true;
+    cfg.maxBounces=1;
+    cfg.raysPerSource=4096;
+    cfg.backend=ExecutionBackend::Cuda;
+    cfg.UseOptimizedCuda();
+    AcousticSceneGeometry g;
+    g.AddBox({1,-2,-2},{1.1f,2,2},mixed,false);
+    tree.Build(g);
+    Simulator sim(tree,materials);
+    Echogram out(cfg.maxDuration);
+    uint64_t count=0;
+    for (unsigned seed=1;seed<=8;seed++) {
+        cfg.randomSeed=seed;
+        auto stats=sim.Run({beam},listener,out,cfg);
+        count+=stats.transmissions;
+        Require(stats.earHits==2*stats.transmissions,"Transmitted paths reach both ears");
+        Require(!sim.LastCudaTimings().runAllocations || seed==1,"Stable buffer capacity");
+        auto energy=SumEnergy(out);
+        auto cpu=cfg;
+        cpu.backend=ExecutionBackend::Serial;
+        sim.Run({beam},listener,out,cpu);
+        CompareEnergy(energy,SumEnergy(out),.15,"Mixed slab per seed");
+    }
+    Require(std::abs(double(count)/(8*4096)-.35/.9)<.02,"Transmission probability");
+    cfg.externalDirect=cfg.enableDirectSound=true;
+    BVH empty;
+    Simulator freeField(empty,materials);
+    for (auto pattern:{Source::Pattern::Omni,Source::Pattern::Cone}) {
+        beam.pattern=pattern;
+        beam.coneOuterAngleDeg=1;
+        auto stats=freeField.Run({beam},listener,out,cfg);
+        Require(!stats.earHits && SumEnergy(out)[0][0]==0,"No duplicate direct path");
+    }
+    std::cout<<"PASS wall thickness, multiple walls, seven bands, seeds, external direct\n";
+}
+
+void TestFrameOwnership() {
+    using namespace acoustics;
+    auto model=std::make_shared<live::Model>();
+    auto wall=model->materials.RegisterMaterial({"box",OctaveBands(.2f),.4f});
+    model->geometry.AddShoeboxRoom({8,4,8},wall,wall,wall,{0,2,0});
+    auto tree=std::make_shared<BVH>();
+    tree->Build(model->geometry);
+    live::Snapshot pose;
+    pose.model=model;
+    pose.settings.backend=ExecutionBackend::Cuda;
+    pose.settings.enableDirectSound=pose.settings.externalDirect=true;
+    pose.settings.raysPerSource=2051; // exercise partial block and nonzero offset
+    pose.settings.UseOptimizedCuda();
+    pose.listener.headCenter={0,1,0};
+    pose.listener.earRadius=.2f;
+    pose.emitters[0]={19,Source{.position={-1,2,0}}};
+    pose.emitters[6]={4,Source{.position={1,2,0}}};
+    std::array<std::unique_ptr<Echogram>,live::Capacity> output;
+    gpu::Frames scheduler;
+    scheduler.Begin(pose,tree);
+    auto partial=scheduler.Step(output);
+    Require(!partial.complete && !partial.downloaded && partial.offset==0,"First partial GPU batch");
+    // Abandon an incomplete pose. Reuse its storage with new IDs and direction.
+    pose.revision++;
+    pose.listener.headCenter.x=.5f;
+    pose.emitters[0].id=71;
+    pose.emitters[0].emitter.position.x=2;
+    pose.emitters[6].emitter.pattern=Source::Pattern::Cone;
+    pose.emitters[6].emitter.direction={0,-1,0};
+    Simulator reference(*tree,model->materials);
+    uint64_t resident=0;
+    for(unsigned rep=0;rep<4;rep++) {
+        pose.revision++;
+        scheduler.Begin(pose,tree);
+        if (rep==2) {
+            resident=0;
+            Require(!scheduler.Wave(output).complete,"Abandon wave");
+            pose.listener.headCenter.z+=.1f;
+            scheduler.Begin(pose,tree);
+        }
+        unsigned completed[live::Capacity]{};
+        for (;;) {
+            auto f=rep<2?scheduler.Step(output):scheduler.Wave(output);
+            if (rep<2) {
+                Require(f.offset==completed[f.slot],"Contiguous global ray indices");
+                completed[f.slot]+=f.rays;
+            } else if (f.downloaded) completed[f.slot]+=pose.settings.raysPerSource;
+            Require(f.bytes>0 && (!resident || resident==f.bytes),"Stable scheduler capacity");
+            resident=f.bytes;
+            if(f.complete) break;
+        }
+        for(unsigned i:{0u,6u}) {
+            auto cfg=pose.settings;
+            cfg.randomSeed^=(pose.emitters[i].id-1)*0x9e3779b9u;
+            Require(completed[i]==cfg.raysPerSource,"One complete population per ID");
+            Echogram expected;
+            reference.Run({pose.emitters[i].emitter},pose.listener,expected,cfg);
+            auto energy=SumEnergy(expected);
+            Require(energy[0][0]>0 && energy[1][0]>0,"Nonempty bilateral reference");
+            CompareEnergy(SumEnergy(*output[i]),energy,2e-4,"New pose with retained storage");
+        }
+    }
+}
+
 void TestFullTrace() {
     AcousticMaterialLibrary materials;
     const uint32_t wall = materials.RegisterMaterial(
@@ -381,6 +576,7 @@ void TestFullTrace() {
     acoustics::Settings settings;
     settings.raysPerSource = 1;
     settings.maxBounces = 1;
+    settings.enableTransmission = false; // isolated reflection fixture on an open quad
     settings.maxSegmentDistance = 4.0f;
     settings.maxDuration = 0.025f;
     const auto reflected = CompareTrace("Parallel single-ray reflection", bvh, materials, {beam}, receiver,
@@ -600,7 +796,10 @@ int main() {
         std::cout << "CUDA device 0: " << properties.name << " (sm_" << properties.major << properties.minor
                   << "). Launching GPU primitive probes." << std::endl;
         TestPrimitives();
+        TestSeparatedSources();
         TestFullTrace();
+        TestWalls();
+        TestFrameOwnership();
         TestOptimizations();
         std::cout << "PASS: CUDA kernels executed on device 0 and matched CPU references.\n";
         return 0;

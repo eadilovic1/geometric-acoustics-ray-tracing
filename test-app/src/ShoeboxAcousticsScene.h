@@ -31,11 +31,13 @@ public:
         Left,
     };
 
+    ShoeboxAcousticsScene();
+    static AcousticSceneGeometry HeadlessGeometry();
     bool Setup();
     float GetEnclosedAcousticVolume() const override;
     void OnUpdate(float deltaTime, IInputProvider& input) override;
 
-    /// Reset listener pose to the doorway overlook and restore the 4-source layout.
+    /// Reset the camera and lights without replacing edited acoustic sources.
     void SetValidationPreset(ValidationPreset preset);
 
 private:

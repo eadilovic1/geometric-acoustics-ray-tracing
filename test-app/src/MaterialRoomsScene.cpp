@@ -116,7 +116,7 @@ namespace
                    {0.0f, 0.0f, 1.0f});
     }
 
-    MeshData BuildMaterialRoomsMesh(const std::vector<AcousticMaterial>& materials)
+    MeshData BuildMaterialRoomsMesh(const std::vector<AcousticMaterial>& materials, AcousticSceneGeometry* cpu = nullptr)
     {
         const uint32_t roomCount = static_cast<uint32_t>(materials.size());
         std::vector<std::vector<AcousticTriangle>> buckets(roomCount);
@@ -166,6 +166,11 @@ namespace
                            i, rightMat, i);
         }
 
+        if (cpu) {
+            for (const auto& bucket : buckets)
+                for (const auto& t : bucket)
+                    cpu->AddTriangle(t.v0, t.v1, t.v2, t.materialId);
+        }
         MeshData data;
         data.name = "Material Comparison Rooms";
         for (uint32_t matId = 0; matId < roomCount; ++matId)
@@ -200,6 +205,13 @@ namespace
         }
         return data;
     }
+}
+
+AcousticSceneGeometry MaterialRoomsScene::HeadlessGeometry() {
+    AcousticSceneGeometry cpu;
+    BuildMaterialRoomsMesh(AcousticMaterialLibrary::Instance().GetAllMaterials(), &cpu);
+    cpu.Finalize();
+    return cpu;
 }
 
 bool MaterialRoomsScene::Setup()

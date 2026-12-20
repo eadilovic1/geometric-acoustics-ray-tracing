@@ -36,8 +36,22 @@ Bands PackBands(const OctaveBands& bands) {
 }
 
 Material PackMaterial(const AcousticMaterial& material) {
-    return {PackBands(material.ReflectedEnergy()), std::clamp(material.scattering, 0.0f, 1.0f)};
+    Material result{};
+    result.reflection=PackBands(material.ReflectedEnergy());
+    result.scattering=std::clamp(material.scattering,0.f,1.f);
+    float t=0, r=0;
+    for (unsigned b=0;b<BandCount;b++) {
+        result.transmission.values[b]=std::max(0.f,material.transmission[b]);
+        result.attenuation.values[b]=std::max(0.f,material.attenuationPerMeter[b]);
+        t=std::max(t,result.transmission.values[b]);
+        r=std::max(r,result.reflection.values[b]);
+    }
+    // Same importance sampling as ComputeTransmissionProb in the CPU simulator.
+    result.probability=t<=0 ? 0.f : r<=0 ? 1.f : std::clamp(t/(r+t),.05f,.5f);
+    return result;
 }
+
+} // namespace
 
 Parameters PackParameters(const Settings& settings, const Echogram& echo) {
     const float maxPathLength = settings.speedOfSound * settings.maxDuration;
@@ -55,7 +69,8 @@ Parameters PackParameters(const Settings& settings, const Echogram& echo) {
     return {settings.raysPerSource, settings.maxBounces, settings.randomSeed,
             settings.enableDirectSound ? 1u : 0u, settings.speedOfSound, settings.maxDuration,
             maxPathLength, settings.maxSegmentDistance, settings.rayOffset,
-            settings.russianRouletteProb, air, echo.sampleRate, Count32(echo.BinCount())};
+            settings.russianRouletteProb, air, echo.sampleRate, Count32(echo.BinCount()),
+            unsigned(settings.enableTransmission),unsigned(settings.externalDirect)};
 }
 
 Listener PackListener(const Receiver& receiver, const Settings& settings) {
@@ -73,6 +88,7 @@ Listener PackListener(const Receiver& receiver, const Settings& settings) {
             PackBands(cache.headTransmittance)};
 }
 
+namespace {
 Pattern PackPattern(Source::Pattern pattern) {
     switch (pattern) {
         case Source::Pattern::Omni: return Pattern::Omni;
@@ -92,6 +108,15 @@ std::size_t EnergyCount(uint32_t binCount) {
 
 } // namespace
 
+Emitter PackEmitter(const Source& source,const Settings& settings,uint32_t index) {
+        const OctaveBands energy = source.power / static_cast<float>(settings.raysPerSource);
+        const float cutoff = *std::max_element(energy.values.begin(), energy.values.begin() + BandCount) *
+                             settings.minEnergyFraction;
+        return {PackVector(source.position), PackVector(source.direction), PackPattern(source.pattern),
+                            source.coneInnerAngleDeg, source.coneOuterAngleDeg, source.emitterRadius,
+                            PackBands(energy), cutoff, index};
+}
+
 void SelectDevice(int deviceIndex) {
     int deviceCount = 0;
     CheckCuda(cudaGetDeviceCount(&deviceCount), "cudaGetDeviceCount");
@@ -106,8 +131,8 @@ DeviceGeometry::DeviceGeometry(const BVH& bvh, CudaTraceTimings* timings)
       triangles_(Count32(bvh.GetTriangleCount())),
       surfaces_(bvh.GetTriangleCount()),
       nodeCount_(Count32(bvh.GetNodeCount())),
-      triangleCount_(Count32(bvh.GetTriangleCount())) {
-    if (bvh.GetMaxDepth() > TraversalStackCapacity) {
+      triangleCount_(Count32(bvh.GetTriangleCount())), depth_(bvh.GetMaxDepth()) {
+    if (depth_ > TraversalStackCapacity) {
         throw std::length_error("CPU BVH exceeds CUDA traversal stack capacity");
     }
 
@@ -212,12 +237,7 @@ void DeviceRun::Prepare(const std::vector<Source>& sources, const Receiver& rece
     emitters.reserve(emitterCount_);
     for (uint32_t index = 0; index < emitterCount_; ++index) {
         const Source& source = sources[index];
-        const OctaveBands energy = source.power / static_cast<float>(settings.raysPerSource);
-        const float cutoff = *std::max_element(energy.values.begin(), energy.values.begin() + BandCount) *
-                             settings.minEnergyFraction;
-        emitters.push_back({PackVector(source.position), PackVector(source.direction), PackPattern(source.pattern),
-                            source.coneInnerAngleDeg, source.coneOuterAngleDeg, source.emitterRadius,
-                            PackBands(energy), cutoff, index});
+        emitters.push_back(PackEmitter(source,settings,index));
     }
 
     const auto uploadStart = Clock::now();

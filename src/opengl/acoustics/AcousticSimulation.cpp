@@ -819,7 +819,8 @@ static void TraceRayRangeSse2Impl(
         ? (1.0f / (1.0f - cfg.russianRouletteProb))
         : 0.0f;
     const bool hasAirAbsorption = cfg.airAbsorption.MaxEnergy() > 0.0f;
-    const bool skipDirectOnBounce0 = cfg.enableDirectSound && (source.pattern == Source::Pattern::Omni);
+    const bool skipDirectOnBounce0 = cfg.enableDirectSound && (source.pattern == Source::Pattern::Omni ||
+        (cfg.externalDirect && source.pattern == Source::Pattern::Cone));
 
     SimulationPrep prep = PrepareSimulation(receiver, cfg, materials);
     if constexpr (CacheAcoustics) {
@@ -1189,7 +1190,8 @@ void TraceScalarRange(
             ++stats.segments;
 
             if (!ray.inWall && (!cfg.enableDirectSound ||
-                source.pattern != Source::Pattern::Omni ||
+                (source.pattern != Source::Pattern::Omni &&
+                 !(cfg.externalDirect && source.pattern == Source::Pattern::Cone)) ||
                 ray.bounceCount > 0)) {
                 CheckReceiver(ray, segment, prep, echogram, stats);
             }
@@ -1431,7 +1433,7 @@ TraceStats RunWithOpenMP(
             continue;
         }
 
-        if (cfg.enableDirectSound) {
+        if (cfg.enableDirectSound && !cfg.externalDirect) {
             DepositDirectSound(source, receiver, bvh, cfg, echogram);
         }
 
@@ -1577,7 +1579,7 @@ TraceStats Simulator::Run(
                 continue;
             }
 
-            if (cfg.enableDirectSound) {
+            if (cfg.enableDirectSound && !cfg.externalDirect) {
                 DepositDirectSound(source, receiver, bvh_, cfg, echogram);
             }
 
@@ -1623,7 +1625,7 @@ TraceStats Simulator::Run(
         }
         // Deterministicki direktni zvuk za oba uha.
         // Poziva se samo jednom po izvoru, a ne jednom po zraci.
-        if (cfg.enableDirectSound) {
+        if (cfg.enableDirectSound && !cfg.externalDirect) {
             DepositDirectSound(
                 source,
                 receiver,

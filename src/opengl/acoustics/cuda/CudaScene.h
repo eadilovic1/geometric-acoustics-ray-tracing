@@ -19,10 +19,14 @@ struct Source;
 namespace cuda {
 
 void SelectDevice(int deviceIndex);
+Emitter PackEmitter(const Source&,const Settings&,uint32_t);
+Listener PackListener(const Receiver&,const Settings&);
+Parameters PackParameters(const Settings&,const Echogram&);
 
 class DeviceGeometry {
 public:
     explicit DeviceGeometry(const BVH& bvh, CudaTraceTimings* timings);
+    [[nodiscard]] uint32_t Depth() const noexcept { return depth_; }
     [[nodiscard]] GeometryView View() const noexcept;
 
 private:
@@ -30,7 +34,7 @@ private:
     DeviceBuffer<Triangle> triangles_;
     DeviceBuffer<Surface> surfaces_;
     uint32_t nodeCount_;
-    uint32_t triangleCount_;
+    uint32_t triangleCount_, depth_;
 };
 
 class DeviceMaterials {
@@ -50,6 +54,7 @@ public:
     DeviceScene(const BVH& bvh, const AcousticMaterialLibrary& materials);
     /// Replace only the device snapshot whose CPU owner or revision changed.
     void Update(const BVH& bvh, const AcousticMaterialLibrary& materials, CudaTraceTimings* timings);
+    [[nodiscard]] uint32_t Depth() const noexcept { return geometry_->Depth(); }
     [[nodiscard]] SceneView View() const noexcept;
 
 private:

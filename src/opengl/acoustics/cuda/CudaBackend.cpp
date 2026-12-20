@@ -96,10 +96,10 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
     uint32_t stride = 0;
     if (paths != 0) {
         if (total > std::numeric_limits<uint64_t>::max() / (paths + 1u) ||
-            static_cast<uint64_t>(settings.maxBounces) + 1 > UINT32_MAX / paths) {
+            2ull * settings.maxBounces + 1 > UINT32_MAX / paths) {
             throw std::length_error("CUDA debug path buffer exceeds supported size");
         }
-        stride = settings.maxBounces + 1;
+        stride = 2 * settings.maxBounces + 1;
     }
 
     if (settings.cudaCacheScene || settings.cudaReuseBuffers) {
@@ -154,7 +154,7 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
         throw std::runtime_error("CUDA acoustic traversal stack overflow");
     }
 
-    if (settings.enableDirectSound) {
+    if (settings.enableDirectSound && !settings.externalDirect) {
         const auto directStart = Clock::now();
         for (const uint32_t index : active) {
             DepositDirectSound(sources[index], receiver, bvh, settings, echo);
@@ -183,7 +183,7 @@ TraceStats RunTrace(const BVH& bvh, const AcousticMaterialLibrary& materials,
     timings.conversionMs = MillisecondsSince(conversionStart);
     return {stats.emitted, stats.segments, stats.surfaceHits, stats.earHits,
             stats.leftEarHits, stats.rightEarHits, stats.headOcclusions, stats.escaped,
-            stats.russianRouletteKills};
+            stats.russianRouletteKills, stats.transmissions};
 }
 
 } // namespace acoustics::cuda

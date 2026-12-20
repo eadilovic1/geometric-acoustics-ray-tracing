@@ -191,7 +191,7 @@ namespace
         return data;
     }
 
-    MeshData BuildCoupledRoomsMesh()
+    MeshData BuildCoupledRoomsMesh(AcousticSceneGeometry* cpu = nullptr)
     {
         std::vector<std::vector<AcousticTriangle>> buckets(SurfCount);
 
@@ -287,6 +287,12 @@ namespace
                    {kRoomBMax.x, kRoomBMax.y, kRoomBMax.z}, {kRoomBMin.x, kRoomBMax.y, kRoomBMax.z},
                    {0.0f, 0.0f, -1.0f});
 
+        if (cpu) {
+            const auto& library = AcousticMaterialLibrary::Instance();
+            for (unsigned i = 0; i < SurfCount; ++i)
+                for (const auto& t : buckets[i])
+                    cpu->AddTriangle(t.v0, t.v1, t.v2, library.GetMaterialId(kSurfaceSpecs[i].acousticMaterial));
+        }
         std::vector<const char*> names(SurfCount);
         for (uint32_t i = 0; i < SurfCount; ++i)
             names[i] = kSurfaceSpecs[i].label;
@@ -294,7 +300,7 @@ namespace
         return CompileBucketsToMeshData("Coupled Acoustic Rooms", buckets, names);
     }
 
-    MeshData BuildSofaMesh()
+    MeshData BuildSofaMesh(AcousticSceneGeometry* cpu = nullptr)
     {
         // A simple upholstered lounge sofa in Room A (2.2 m x 0.85 m x 0.95 m)
         std::vector<std::vector<AcousticTriangle>> buckets(1);
@@ -305,8 +311,43 @@ namespace
         // Left & right armrests
         AppendSolidBox(buckets, {-1.1f, 0.42f, -0.25f}, {-0.90f, 0.64f, 0.45f}, 0, 0, 0, 0, 0, 0);
         AppendSolidBox(buckets, { 0.90f, 0.42f, -0.25f}, { 1.10f, 0.64f, 0.45f}, 0, 0, 0, 0, 0, 0);
+        if (cpu) {
+            const glm::vec3 offset{-4.6f, 0.0f, -2.7f};
+            for (const auto& t : buckets[0])
+                cpu->AddTriangle(t.v0+offset, t.v1+offset, t.v2+offset,
+                                 AcousticMaterialLibrary::Instance().GetMaterialId("Carpet"));
+        }
         return CompileBucketsToMeshData("Lounge Sofa", buckets, {"Lounge Sofa (Carpet)"});
     }
+}
+
+AcousticSceneGeometry ShoeboxAcousticsScene::HeadlessGeometry() {
+    AcousticSceneGeometry cpu;
+    BuildCoupledRoomsMesh(&cpu);
+    BuildSofaMesh(&cpu);
+    cpu.Finalize();
+    return cpu;
+}
+
+ShoeboxAcousticsScene::ShoeboxAcousticsScene()
+{
+    auto addSource = [this](const char* name, glm::vec3 position, glm::vec3 color,
+                            float power, const char* file) {
+        acoustics::SoundSource source;
+        source.name = name;
+        source.position = position;
+        source.color = color;
+        source.intensity = power;
+        source.dryWavPath = std::string("assets/audio/") + file;
+        return GetSoundSources().Add(std::move(source));
+    };
+    addSource(kSourceA1Name, kSourceA1Pos, kSourceA1Color, 4.0f, "ljubi_se_istok_i_zapad.wav");
+    addSource(kSourceA2Name, kSourceA2Pos, kSourceA2Color, 3.5f, "mjerkam_te.wav");
+    addSource(kSourceB1Name, kSourceB1Pos, kSourceB1Color, 4.0f, "romanija.wav");
+    const auto spotId = addSource(kSourceB2Name, kSourceB2Pos, kSourceB2Color, 6.0f, "zastave.wav");
+    auto& spot = GetSoundSources().At(spotId);
+    spot.pattern = acoustics::Source::Pattern::Cone;
+    spot.direction = glm::normalize(glm::vec3{-0.5f, 1.3f, 0.0f} - spot.position);
 }
 
 bool ShoeboxAcousticsScene::Setup()
