@@ -191,100 +191,107 @@ namespace
         return data;
     }
 
-    MeshData BuildCoupledRoomsMesh(AcousticSceneGeometry* cpu = nullptr)
+    MeshData BuildCoupledRoomsMesh(float scale, AcousticSceneGeometry* cpu = nullptr)
     {
         std::vector<std::vector<AcousticTriangle>> buckets(SurfCount);
+        const glm::vec3 roomAMin = kRoomAMin * scale;
+        const glm::vec3 roomAMax = kRoomAMax * scale;
+        const float partitionThickness = kPartitionThickness * scale;
+        const float doorHalfWidth = kDoorHalfWidth * scale;
+        const float doorHeight = kDoorHeight * scale;
+        const glm::vec3 roomBMin = kRoomBMin * scale;
+        const glm::vec3 roomBMax = kRoomBMax * scale;
 
-        // --- Room A (x in [-10, 0], y in [0, 3.6], z in [-4.5, 4.5]) ---
+        // --- Room A (x in [-10, 0], y in [0, 3.6], z in [-4.5, 4.5]) * scale ---
         // Floor (+Y normal) & Ceiling (-Y normal)
         AppendQuad(buckets, SurfRoomAFloor,
-                   {kRoomAMin.x, kRoomAMin.y, kRoomAMax.z}, {kRoomAMax.x, kRoomAMin.y, kRoomAMax.z},
-                   {kRoomAMax.x, kRoomAMin.y, kRoomAMin.z}, {kRoomAMin.x, kRoomAMin.y, kRoomAMin.z},
+                   {roomAMin.x, roomAMin.y, roomAMax.z}, {roomAMax.x, roomAMin.y, roomAMax.z},
+                   {roomAMax.x, roomAMin.y, roomAMin.z}, {roomAMin.x, roomAMin.y, roomAMin.z},
                    {0.0f, 1.0f, 0.0f});
         AppendQuad(buckets, SurfRoomACeiling,
-                   {kRoomAMin.x, kRoomAMax.y, kRoomAMin.z}, {kRoomAMax.x, kRoomAMax.y, kRoomAMin.z},
-                   {kRoomAMax.x, kRoomAMax.y, kRoomAMax.z}, {kRoomAMin.x, kRoomAMax.y, kRoomAMax.z},
+                   {roomAMin.x, roomAMax.y, roomAMin.z}, {roomAMax.x, roomAMax.y, roomAMin.z},
+                   {roomAMax.x, roomAMax.y, roomAMax.z}, {roomAMin.x, roomAMax.y, roomAMax.z},
                    {0.0f, -1.0f, 0.0f});
 
-        // West wall (x = -10, +X normal)
+        // West wall (x = -10 * scale, +X normal)
         AppendQuad(buckets, SurfRoomAWalls,
-                   {kRoomAMin.x, kRoomAMin.y, kRoomAMin.z}, {kRoomAMin.x, kRoomAMin.y, kRoomAMax.z},
-                   {kRoomAMin.x, kRoomAMax.y, kRoomAMax.z}, {kRoomAMin.x, kRoomAMax.y, kRoomAMin.z},
+                   {roomAMin.x, roomAMin.y, roomAMin.z}, {roomAMin.x, roomAMin.y, roomAMax.z},
+                   {roomAMin.x, roomAMax.y, roomAMax.z}, {roomAMin.x, roomAMax.y, roomAMin.z},
                    {1.0f, 0.0f, 0.0f});
 
-        // North wall (z = -4.5, +Z normal) & South wall (z = +4.5, -Z normal)
+        // North wall (z = -4.5 * scale, +Z normal) & South wall (z = +4.5 * scale, -Z normal)
         AppendQuad(buckets, SurfRoomAWalls,
-                   {kRoomAMax.x, kRoomAMin.y, kRoomAMin.z}, {kRoomAMin.x, kRoomAMin.y, kRoomAMin.z},
-                   {kRoomAMin.x, kRoomAMax.y, kRoomAMin.z}, {kRoomAMax.x, kRoomAMax.y, kRoomAMin.z},
+                   {roomAMax.x, roomAMin.y, roomAMin.z}, {roomAMin.x, roomAMin.y, roomAMin.z},
+                   {roomAMin.x, roomAMax.y, roomAMin.z}, {roomAMax.x, roomAMax.y, roomAMin.z},
                    {0.0f, 0.0f, 1.0f});
         AppendQuad(buckets, SurfRoomAWalls,
-                   {kRoomAMin.x, kRoomAMin.y, kRoomAMax.z}, {kRoomAMax.x, kRoomAMin.y, kRoomAMax.z},
-                   {kRoomAMax.x, kRoomAMax.y, kRoomAMax.z}, {kRoomAMin.x, kRoomAMax.y, kRoomAMax.z},
+                   {roomAMin.x, roomAMin.y, roomAMax.z}, {roomAMax.x, roomAMin.y, roomAMax.z},
+                   {roomAMax.x, roomAMax.y, roomAMax.z}, {roomAMin.x, roomAMax.y, roomAMax.z},
                    {0.0f, 0.0f, -1.0f});
 
         // Acoustic curtain panel along North wall of Room A (slightly inset so it faces into Room A)
         AppendQuad(buckets, SurfRoomACurtain,
-                   {-2.5f, 0.15f, kRoomAMin.z + 0.03f}, {-7.5f, 0.15f, kRoomAMin.z + 0.03f},
-                   {-7.5f, 3.25f, kRoomAMin.z + 0.03f}, {-2.5f, 3.25f, kRoomAMin.z + 0.03f},
+                   {-2.5f * scale, 0.15f * scale, roomAMin.z + 0.03f * scale}, {-7.5f * scale, 0.15f * scale, roomAMin.z + 0.03f * scale},
+                   {-7.5f * scale, 3.25f * scale, roomAMin.z + 0.03f * scale}, {-2.5f * scale, 3.25f * scale, roomAMin.z + 0.03f * scale},
                    {0.0f, 0.0f, 1.0f});
 
         // Glass window panel along South wall of Room A
         AppendQuad(buckets, SurfRoomAGlass,
-                   {-7.5f, 0.90f, kRoomAMax.z - 0.03f}, {-2.5f, 0.90f, kRoomAMax.z - 0.03f},
-                   {-2.5f, 2.80f, kRoomAMax.z - 0.03f}, {-7.5f, 2.80f, kRoomAMax.z - 0.03f},
+                   {-7.5f * scale, 0.90f * scale, roomAMax.z - 0.03f * scale}, {-2.5f * scale, 0.90f * scale, roomAMax.z - 0.03f * scale},
+                   {-2.5f * scale, 2.80f * scale, roomAMax.z - 0.03f * scale}, {-7.5f * scale, 2.80f * scale, roomAMax.z - 0.03f * scale},
                    {0.0f, 0.0f, -1.0f});
 
-        // --- Partition Wall at x in [0.0, 0.20] with Doorway (z in [-1.1, 1.1], y in [0, 2.4]) ---
-        // South jamb (z in [-4.5, -1.1])
+        // --- Partition Wall at x in [0.0, 0.20 * scale] with Doorway ---
+        // South jamb
         AppendSolidBox(buckets,
-                       {0.0f, 0.0f, kRoomAMin.z},
-                       {kPartitionThickness, kRoomAMax.y, -kDoorHalfWidth},
+                       {0.0f, 0.0f, roomAMin.z},
+                       {partitionThickness, roomAMax.y, -doorHalfWidth},
                        SurfRoomAWalls, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete);
-        // North jamb (z in [1.1, 4.5])
+        // North jamb
         AppendSolidBox(buckets,
-                       {0.0f, 0.0f, kDoorHalfWidth},
-                       {kPartitionThickness, kRoomAMax.y, kRoomAMax.z},
+                       {0.0f, 0.0f, doorHalfWidth},
+                       {partitionThickness, roomAMax.y, roomAMax.z},
                        SurfRoomAWalls, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete);
-        // Lintel / Header above doorway (z in [-1.1, 1.1], y in [2.4, 3.6])
+        // Lintel / Header above doorway
         AppendSolidBox(buckets,
-                       {0.0f, kDoorHeight, -kDoorHalfWidth},
-                       {kPartitionThickness, kRoomAMax.y, kDoorHalfWidth},
+                       {0.0f, doorHeight, -doorHalfWidth},
+                       {partitionThickness, roomAMax.y, doorHalfWidth},
                        SurfRoomAWalls, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete,
                        SurfPartitionConcrete, SurfPartitionConcrete);
-        // Doorway floor threshold (x in [0.0, 0.20], z in [-1.1, 1.1], y = 0)
+        // Doorway floor threshold
         AppendQuad(buckets, SurfPartitionConcrete,
-                   {0.0f, 0.0f, kDoorHalfWidth}, {kPartitionThickness, 0.0f, kDoorHalfWidth},
-                   {kPartitionThickness, 0.0f, -kDoorHalfWidth}, {0.0f, 0.0f, -kDoorHalfWidth},
+                   {0.0f, 0.0f, doorHalfWidth}, {partitionThickness, 0.0f, doorHalfWidth},
+                   {partitionThickness, 0.0f, -doorHalfWidth}, {0.0f, 0.0f, -doorHalfWidth},
                    {0.0f, 1.0f, 0.0f});
 
-        // --- Room B (x in [0.20, 6.20], y in [0, 2.8], z in [-3.2, 3.2]) ---
+        // --- Room B ---
         // Floor & Ceiling
         AppendQuad(buckets, SurfRoomBFloor,
-                   {kRoomBMin.x, kRoomBMin.y, kRoomBMax.z}, {kRoomBMax.x, kRoomBMin.y, kRoomBMax.z},
-                   {kRoomBMax.x, kRoomBMin.y, kRoomBMin.z}, {kRoomBMin.x, kRoomBMin.y, kRoomBMin.z},
+                   {roomBMin.x, roomBMin.y, roomBMax.z}, {roomBMax.x, roomBMin.y, roomBMax.z},
+                   {roomBMax.x, roomBMin.y, roomBMin.z}, {roomBMin.x, roomBMin.y, roomBMin.z},
                    {0.0f, 1.0f, 0.0f});
         AppendQuad(buckets, SurfRoomBCeiling,
-                   {kRoomBMin.x, kRoomBMax.y, kRoomBMin.z}, {kRoomBMax.x, kRoomBMax.y, kRoomBMin.z},
-                   {kRoomBMax.x, kRoomBMax.y, kRoomBMax.z}, {kRoomBMin.x, kRoomBMax.y, kRoomBMax.z},
+                   {roomBMin.x, roomBMax.y, roomBMin.z}, {roomBMax.x, roomBMax.y, roomBMin.z},
+                   {roomBMax.x, roomBMax.y, roomBMax.z}, {roomBMin.x, roomBMax.y, roomBMax.z},
                    {0.0f, -1.0f, 0.0f});
-        // East wall (x = 6.20, -X normal)
+        // East wall
         AppendQuad(buckets, SurfRoomBWalls,
-                   {kRoomBMax.x, kRoomBMin.y, kRoomBMax.z}, {kRoomBMax.x, kRoomBMin.y, kRoomBMin.z},
-                   {kRoomBMax.x, kRoomBMax.y, kRoomBMin.z}, {kRoomBMax.x, kRoomBMax.y, kRoomBMax.z},
+                   {roomBMax.x, roomBMin.y, roomBMax.z}, {roomBMax.x, roomBMin.y, roomBMin.z},
+                   {roomBMax.x, roomBMax.y, roomBMin.z}, {roomBMax.x, roomBMax.y, roomBMax.z},
                    {-1.0f, 0.0f, 0.0f});
-        // North wall (z = -3.2, +Z normal) & South wall (z = +3.2, -Z normal)
+        // North wall & South wall
         AppendQuad(buckets, SurfRoomBWalls,
-                   {kRoomBMax.x, kRoomBMin.y, kRoomBMin.z}, {kRoomBMin.x, kRoomBMin.y, kRoomBMin.z},
-                   {kRoomBMin.x, kRoomBMax.y, kRoomBMin.z}, {kRoomBMax.x, kRoomBMax.y, kRoomBMin.z},
+                   {roomBMax.x, roomBMin.y, roomBMin.z}, {roomBMin.x, roomBMin.y, roomBMin.z},
+                   {roomBMin.x, roomBMax.y, roomBMin.z}, {roomBMax.x, roomBMax.y, roomBMin.z},
                    {0.0f, 0.0f, 1.0f});
         AppendQuad(buckets, SurfRoomBWalls,
-                   {kRoomBMin.x, kRoomBMin.y, kRoomBMax.z}, {kRoomBMax.x, kRoomBMin.y, kRoomBMax.z},
-                   {kRoomBMax.x, kRoomBMax.y, kRoomBMax.z}, {kRoomBMin.x, kRoomBMax.y, kRoomBMax.z},
+                   {roomBMin.x, roomBMin.y, roomBMax.z}, {roomBMax.x, roomBMin.y, roomBMax.z},
+                   {roomBMax.x, roomBMax.y, roomBMax.z}, {roomBMin.x, roomBMax.y, roomBMax.z},
                    {0.0f, 0.0f, -1.0f});
 
         if (cpu) {
@@ -300,19 +307,19 @@ namespace
         return CompileBucketsToMeshData("Coupled Acoustic Rooms", buckets, names);
     }
 
-    MeshData BuildSofaMesh(AcousticSceneGeometry* cpu = nullptr)
+    MeshData BuildSofaMesh(float scale = 1.0f, AcousticSceneGeometry* cpu = nullptr)
     {
-        // A simple upholstered lounge sofa in Room A (2.2 m x 0.85 m x 0.95 m)
+        // A simple upholstered lounge sofa in Room A (2.2 m x 0.85 m x 0.95 m) * scale
         std::vector<std::vector<AcousticTriangle>> buckets(1);
         // Seat base
-        AppendSolidBox(buckets, {-1.1f, 0.0f, -0.45f}, {1.1f, 0.42f, 0.45f}, 0, 0, 0, 0, 0, 0);
+        AppendSolidBox(buckets, glm::vec3{-1.1f, 0.0f, -0.45f} * scale, glm::vec3{1.1f, 0.42f, 0.45f} * scale, 0, 0, 0, 0, 0, 0);
         // Backrest
-        AppendSolidBox(buckets, {-1.1f, 0.42f, -0.45f}, {1.1f, 0.88f, -0.25f}, 0, 0, 0, 0, 0, 0);
+        AppendSolidBox(buckets, glm::vec3{-1.1f, 0.42f, -0.45f} * scale, glm::vec3{1.1f, 0.88f, -0.25f} * scale, 0, 0, 0, 0, 0, 0);
         // Left & right armrests
-        AppendSolidBox(buckets, {-1.1f, 0.42f, -0.25f}, {-0.90f, 0.64f, 0.45f}, 0, 0, 0, 0, 0, 0);
-        AppendSolidBox(buckets, { 0.90f, 0.42f, -0.25f}, { 1.10f, 0.64f, 0.45f}, 0, 0, 0, 0, 0, 0);
+        AppendSolidBox(buckets, glm::vec3{-1.1f, 0.42f, -0.25f} * scale, glm::vec3{-0.90f, 0.64f, 0.45f} * scale, 0, 0, 0, 0, 0, 0);
+        AppendSolidBox(buckets, glm::vec3{ 0.90f, 0.42f, -0.25f} * scale, glm::vec3{ 1.10f, 0.64f, 0.45f} * scale, 0, 0, 0, 0, 0, 0);
         if (cpu) {
-            const glm::vec3 offset{-4.6f, 0.0f, -2.7f};
+            const glm::vec3 offset{-4.6f * scale, 0.0f, -2.7f * scale};
             for (const auto& t : buckets[0])
                 cpu->AddTriangle(t.v0+offset, t.v1+offset, t.v2+offset,
                                  AcousticMaterialLibrary::Instance().GetMaterialId("Carpet"));
@@ -321,16 +328,21 @@ namespace
     }
 }
 
-AcousticSceneGeometry ShoeboxAcousticsScene::HeadlessGeometry() {
+AcousticSceneGeometry ShoeboxAcousticsScene::HeadlessGeometry(float roomScale) {
     AcousticSceneGeometry cpu;
-    BuildCoupledRoomsMesh(&cpu);
-    BuildSofaMesh(&cpu);
+    BuildCoupledRoomsMesh(roomScale, &cpu);
+    BuildSofaMesh(roomScale, &cpu);
     cpu.Finalize();
     return cpu;
 }
 
-ShoeboxAcousticsScene::ShoeboxAcousticsScene()
+ShoeboxAcousticsScene::ShoeboxAcousticsScene(float roomScale, std::string sceneName)
+    : m_roomScale(roomScale > 0.0f ? roomScale : 1.0f),
+      m_customSceneName(std::move(sceneName))
 {
+    auto scaleXZ = [s = m_roomScale](glm::vec3 p) {
+        return glm::vec3{p.x * s, p.y, p.z * s};
+    };
     auto addSource = [this](const char* name, glm::vec3 position, glm::vec3 color,
                             float power, const char* file) {
         acoustics::SoundSource source;
@@ -341,13 +353,13 @@ ShoeboxAcousticsScene::ShoeboxAcousticsScene()
         source.dryWavPath = std::string("assets/audio/") + file;
         return GetSoundSources().Add(std::move(source));
     };
-    addSource(kSourceA1Name, kSourceA1Pos, kSourceA1Color, 4.0f, "ljubi_se_istok_i_zapad.wav");
-    addSource(kSourceA2Name, kSourceA2Pos, kSourceA2Color, 3.5f, "mjerkam_te.wav");
-    addSource(kSourceB1Name, kSourceB1Pos, kSourceB1Color, 4.0f, "romanija.wav");
-    const auto spotId = addSource(kSourceB2Name, kSourceB2Pos, kSourceB2Color, 6.0f, "zastave.wav");
+    addSource(kSourceA1Name, scaleXZ(kSourceA1Pos), kSourceA1Color, 4.0f, "ljubi_se_istok_i_zapad.wav");
+    addSource(kSourceA2Name, scaleXZ(kSourceA2Pos), kSourceA2Color, 3.5f, "mjerkam_te.wav");
+    addSource(kSourceB1Name, scaleXZ(kSourceB1Pos), kSourceB1Color, 4.0f, "romanija.wav");
+    const auto spotId = addSource(kSourceB2Name, scaleXZ(kSourceB2Pos), kSourceB2Color, 6.0f, "zastave.wav");
     auto& spot = GetSoundSources().At(spotId);
     spot.pattern = acoustics::Source::Pattern::Cone;
-    spot.direction = glm::normalize(glm::vec3{-0.5f, 1.3f, 0.0f} - spot.position);
+    spot.direction = glm::normalize(scaleXZ({-0.5f, 1.3f, 0.0f}) - spot.position);
 }
 
 bool ShoeboxAcousticsScene::Setup()
@@ -362,11 +374,11 @@ bool ShoeboxAcousticsScene::Setup()
         return false;
     }
 
-    SetSceneName("Coupled Rooms Acoustics");
+    SetSceneName(m_customSceneName);
     SetSkyboxVisible(false);
     SetAmbientLight({0.58f, 0.60f, 0.64f}, 0.75f);
     SetFirstPersonEyeHeight(kListenerStart.y);
-    m_cameraOrbitRadius = 2.5f;
+    m_cameraOrbitRadius = 2.5f * m_roomScale;
 
     AddRoomArchitecture(Material::CreateDefaultMaterial(roomShader));
     AddFurnishings(roomShader);
@@ -378,7 +390,7 @@ bool ShoeboxAcousticsScene::Setup()
 void ShoeboxAcousticsScene::AddRoomArchitecture(const std::shared_ptr<Material>& baseMaterial)
 {
     const auto& acLib = AcousticMaterialLibrary::Instance();
-    m_roomMesh = std::make_shared<Mesh>(BuildCoupledRoomsMesh());
+    m_roomMesh = std::make_shared<Mesh>(BuildCoupledRoomsMesh(m_roomScale));
 
     for (uint32_t si = 0; si < m_roomMesh->SubMeshCount(); ++si)
     {
@@ -409,7 +421,7 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
     const uint32_t foliageMatId = acLib.GetMaterialId("CurtainHeavy");
 
     // 1. Upholstered Lounge Sofa (procedural Mesh, Carpet acoustic material) in Room A
-    m_sofaMesh = std::make_shared<Mesh>(BuildSofaMesh());
+    m_sofaMesh = std::make_shared<Mesh>(BuildSofaMesh(m_roomScale));
     {
         auto sofaBase = Material::CreateDefaultMaterial(roomShader);
         auto sofaInst = std::make_shared<MaterialInstance>(sofaBase);
@@ -424,7 +436,7 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
         sofaItem.subMeshIndex = 0;
         sofaItem.material = sofaInst.get();
         sofaItem.acousticMaterialId = carpetMatId;
-        sofaItem.transform.SetTranslation({-4.6f, 0.0f, -2.7f});
+        sofaItem.transform.SetTranslation({-4.6f * m_roomScale, 0.0f, -2.7f * m_roomScale});
         AddObject(sofaItem);
     }
 
@@ -557,7 +569,7 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
         }
 
         placeLoadedModel(m_kitchenModel, kitchenMats, kitchenAcousticIds,
-                         {-8.2f, 0.0f, -2.0f}, 3.6f, 0.0f, woodMatId);
+                         {-8.2f * m_roomScale, 0.0f, -2.0f * m_roomScale}, 3.6f * m_roomScale, 0.0f, woodMatId);
     }
 
     // 3. Wooden Bench / Dining Table in Room A South-Center
@@ -580,7 +592,7 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
         benchMat->SetVec4("u_TintColor", {1.0f, 1.0f, 1.0f, 1.0f});
         m_materials.push_back(benchMat);
 
-        placeLoadedModel(m_benchModel, {benchMat}, {}, {-5.2f, 0.0f, 2.3f}, 2.4f, 0.0f, woodMatId);
+        placeLoadedModel(m_benchModel, {benchMat}, {}, {-5.2f * m_roomScale, 0.0f, 2.3f * m_roomScale}, 2.4f * m_roomScale, 0.0f, woodMatId);
     }
 
     // 4. Indoor Plant (from IblValidationScene assets) near Room A doorway
@@ -598,7 +610,7 @@ void ShoeboxAcousticsScene::AddFurnishings(const std::shared_ptr<ShaderProgram>&
         plantMat->SetFloat("u_RoughnessValue", 0.65f);
         m_materials.push_back(plantMat);
 
-        placeLoadedModel(m_plantModel, {plantMat}, {}, {-1.5f, 0.0f, 3.0f}, 1.5f, 0.0f, foliageMatId);
+        placeLoadedModel(m_plantModel, {plantMat}, {}, {-1.5f * m_roomScale, 0.0f, 3.0f * m_roomScale}, 1.5f * m_roomScale, 0.0f, foliageMatId);
     }
 }
 
@@ -607,9 +619,10 @@ float ShoeboxAcousticsScene::GetEnclosedAcousticVolume() const
     const glm::vec3 roomASize = kRoomAMax - kRoomAMin;
     const glm::vec3 roomBSize = kRoomBMax - kRoomBMin;
     const float doorwayVolume = kPartitionThickness * (2.0f * kDoorHalfWidth) * kDoorHeight;
-    return (roomASize.x * roomASize.y * roomASize.z)
-         + (roomBSize.x * roomBSize.y * roomBSize.z)
-         + doorwayVolume;
+    const float s3 = m_roomScale * m_roomScale * m_roomScale;
+    return ((roomASize.x * roomASize.y * roomASize.z)
+          + (roomBSize.x * roomBSize.y * roomBSize.z)
+          + doorwayVolume) * s3;
 }
 
 void ShoeboxAcousticsScene::OnUpdate(float deltaTime, IInputProvider& input)
@@ -620,14 +633,18 @@ void ShoeboxAcousticsScene::OnUpdate(float deltaTime, IInputProvider& input)
 
 void ShoeboxAcousticsScene::SetValidationPreset(ValidationPreset preset)
 {
-    glm::vec3 listenerPos = kListenerStart;
+    auto scaleXZ = [s = m_roomScale](glm::vec3 p) {
+        return glm::vec3{p.x * s, p.y, p.z * s};
+    };
+
+    glm::vec3 listenerPos = scaleXZ(kListenerStart);
     float yaw = 0.0f; // Looking +X through the doorway into Room B
     switch (preset)
     {
         case ValidationPreset::FrontNear: break;
-        case ValidationPreset::FrontFar:  listenerPos = {-5.5f, 1.5f, 0.0f}; yaw = 0.0f; break;
-        case ValidationPreset::Right:     listenerPos = { 2.5f, 1.5f, 0.0f}; yaw = 180.0f; break;
-        case ValidationPreset::Left:      listenerPos = {-2.0f, 1.5f, 2.2f}; yaw = -45.0f; break;
+        case ValidationPreset::FrontFar:  listenerPos = scaleXZ({-5.5f, 1.5f, 0.0f}); yaw = 0.0f; break;
+        case ValidationPreset::Right:     listenerPos = scaleXZ({ 2.5f, 1.5f, 0.0f}); yaw = 180.0f; break;
+        case ValidationPreset::Left:      listenerPos = scaleXZ({-2.0f, 1.5f, 2.2f}); yaw = -45.0f; break;
     }
 
     Camera camera;
@@ -641,37 +658,38 @@ void ShoeboxAcousticsScene::SetValidationPreset(ValidationPreset preset)
 
     // Room A sources (warm)
     lights.AddPointLight(PointLightBuilder()
-        .Position(kSourceA1Pos)
+        .Position(scaleXZ(kSourceA1Pos))
         .Color(kSourceA1Color)
-        .Intensity(4.0f)
-        .Radius(16.0f)
+        .Intensity(4.0f * m_roomScale)
+        .Radius(16.0f * m_roomScale)
         .Name(kSourceA1Name)
         .Build());
 
     lights.AddPointLight(PointLightBuilder()
-        .Position(kSourceA2Pos)
+        .Position(scaleXZ(kSourceA2Pos))
         .Color(kSourceA2Color)
-        .Intensity(3.5f)
-        .Radius(14.0f)
+        .Intensity(3.5f * m_roomScale)
+        .Radius(14.0f * m_roomScale)
         .Name(kSourceA2Name)
         .Build());
 
     // Room B sources (cool)
     lights.AddPointLight(PointLightBuilder()
-        .Position(kSourceB1Pos)
+        .Position(scaleXZ(kSourceB1Pos))
         .Color(kSourceB1Color)
-        .Intensity(4.0f)
-        .Radius(14.0f)
+        .Intensity(4.0f * m_roomScale)
+        .Radius(14.0f * m_roomScale)
         .Name(kSourceB1Name)
         .Build());
 
-    const glm::vec3 spotDir = glm::normalize(glm::vec3{-0.5f, 1.3f, 0.0f} - kSourceB2Pos);
+    const glm::vec3 spotPos = scaleXZ(kSourceB2Pos);
+    const glm::vec3 spotDir = glm::normalize(scaleXZ({-0.5f, 1.3f, 0.0f}) - spotPos);
     lights.AddSpotLight(SpotLightBuilder()
-        .Position(kSourceB2Pos)
+        .Position(spotPos)
         .Direction(spotDir)
         .Color(kSourceB2Color)
-        .Intensity(6.0f)
-        .Radius(16.0f)
+        .Intensity(6.0f * m_roomScale)
+        .Radius(16.0f * m_roomScale)
         .Cone(22.0f, 50.0f)
         .Name(kSourceB2Name)
         .Build());

@@ -21,7 +21,7 @@
 namespace acoustics::live {
 using namespace std::chrono_literals;
 namespace {
-constexpr unsigned Tail=2*Rate, DelaySize=16384;
+constexpr unsigned Tail=2*Rate;
 unsigned elapsed(Clock::time_point time) {
     return unsigned(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-time).count());
 }
@@ -54,9 +54,10 @@ struct Voice {
     Banks<Direct> paths;
     Direct current{};
     unsigned fadePosition{}, write{}, filled{};
-    float delay[DelaySize]{}, low[2][6]{}, alpha[6]{};
+    std::vector<float> delay;
+    float low[2][6]{}, alpha[6]{};
     float next[2*MaxBlock]{};
-    explicit Voice(unsigned block):B(block),history(block,Tail) {
+    explicit Voice(unsigned block):B(block),history(block,Tail),delay(MaxDelaySize,0.f) {
         for (int k=0;k<6;k++)
             alpha[k]=1-std::exp(-2*std::numbers::pi_v<float>*1.414214f*OctaveBands::Frequencies[k]/Rate);
     }
@@ -107,15 +108,15 @@ struct Voice {
         float peaks[2]{};
         for (unsigned j=0;j<B;j++) {
             delay[write]=input[j];
-            filled=std::min(filled+1,DelaySize);
+            filled=std::min(filled+1,MaxDelaySize);
             const float w=float(j+1)/B;
             for (unsigned e=0;e<2;e++) {
                 const auto& from=current.ears[e];
                 const auto& to=target.ears[e];
                 const float samples=std::lerp(from.delay,to.delay,w);
                 const unsigned d=unsigned(samples);
-                const unsigned r=(write-d)&(DelaySize-1);
-                const float x=filled>d+1 ? std::lerp(delay[r],delay[(r-1)&(DelaySize-1)],samples-d) : 0;
+                const unsigned r=(write-d)&(MaxDelaySize-1);
+                const float x=filled>d+1 ? std::lerp(delay[r],delay[(r-1)&(MaxDelaySize-1)],samples-d) : 0;
                 // Complementary bands sum back to x for a flat transfer.
                 float last=0, direct=0;
                 for (unsigned k=0;k<7;++k) {
@@ -133,7 +134,7 @@ struct Voice {
                 sample=16.f*(sample+direct);
                 peaks[e]=std::max(peaks[e],std::abs(sample));
             }
-            write=(write+1)&(DelaySize-1);
+            write=(write+1)&(MaxDelaySize-1);
         }
         current=target;
         for (unsigned e=0;e<2;e++) info.levels[slot][e]=unsigned(10000*std::min(100.f,peaks[e]));
@@ -192,18 +193,20 @@ struct Batch {
 } // namespace
 
 Direct ComputeDirect(const IdentifiedSource& item,const Receiver& listener,
-                     const BVH& tree,const Settings& cfg,Echogram& scratch) {
+                     const BVH& tree,const Settings& cfg,Echogram& scratch,
+                     unsigned maxDelaySamples) {
     Direct result{item.id,{}};
     Source omni=item.emitter;
     if (omni.pattern==Source::Pattern::Parallel) return result;
     omni.pattern=Source::Pattern::Omni;
     scratch.Clear();
     DepositDirectSound(omni,listener,tree,cfg,scratch);
+    const unsigned delayLimit=std::clamp(maxDelaySamples,4096u,MaxDelaySize);
     for (unsigned e=0;e<2;e++) {
         const glm::vec3 delta=(e ? listener.RightEar() : listener.LeftEar())-omni.position;
         const float distance=glm::length(delta);
         const float delay=distance/cfg.speedOfSound*Rate;
-        if (!(delay>=0 && delay<DelaySize-2 && delay<scratch.BinCount())) continue;
+        if (!(delay>=0 && delay<delayLimit-2 && delay<scratch.BinCount())) continue;
         auto& ear=result.ears[e];
         ear.delay=delay;
         float weight=1;
@@ -256,7 +259,7 @@ struct Space::State {
         std::shared_ptr<const Model> current;
         std::shared_ptr<BVH> tree;
         uint64_t last=0;
-        Echogram scratch(float(DelaySize)/Rate);
+        Echogram scratch(float(MaxDelaySize)/Rate);
         while (!stop.stop_requested()) {
             std::shared_ptr<const Snapshot> pose;
             { std::lock_guard guard(lock); pose=input; }
@@ -271,7 +274,7 @@ struct Space::State {
             const auto directStart=Clock::now();
             for (unsigned i=0;i<Capacity;i++) {
                 const auto& item=pose->emitters[i];
-                if (item.id) voices[i]->paths.publish(ComputeDirect(item,pose->listener,*tree,pose->settings,scratch));
+                if (item.id) voices[i]->paths.publish(ComputeDirect(item,pose->listener,*tree,pose->settings,scratch,pose->directDelaySize));
             }
             info.directUs=unsigned(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-directStart).count());
             ++info.directUpdates;

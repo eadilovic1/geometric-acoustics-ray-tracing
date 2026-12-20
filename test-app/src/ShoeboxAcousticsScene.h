@@ -31,8 +31,9 @@ public:
         Left,
     };
 
-    ShoeboxAcousticsScene();
-    static AcousticSceneGeometry HeadlessGeometry();
+    explicit ShoeboxAcousticsScene(float roomScale = 1.0f,
+                                   std::string sceneName = "Coupled Rooms Acoustics");
+    static AcousticSceneGeometry HeadlessGeometry(float roomScale = 1.0f);
     bool Setup();
     float GetEnclosedAcousticVolume() const override;
     void OnUpdate(float deltaTime, IInputProvider& input) override;
@@ -52,4 +53,6 @@ private:
     ModelData m_benchModel;
     ModelData m_plantModel;
     glm::vec3 m_playerPosition{0.0f};
+    float m_roomScale = 1.0f;
+    std::string m_customSceneName;
 };

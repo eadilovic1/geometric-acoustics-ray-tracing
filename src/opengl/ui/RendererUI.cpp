@@ -1812,11 +1812,6 @@ void RendererUI::DrawAcousticDebug(const Scene &scene) {
         for (const auto &[id, src] : soundSources) {
             if (!src.enabled) continue;
             drawSphere(src.position, 0.09f, {src.color.x, src.color.y, src.color.z, 1.0f});
-            if (src.pattern == acoustics::Source::Pattern::Cone) {
-                const float len = glm::length(src.direction);
-                const glm::vec3 dir = (len > 1e-5f) ? (src.direction / len) : glm::vec3(0.0f, -1.0f, 0.0f);
-                drawSphere(src.position + dir * 0.22f, 0.035f, {src.color.x, src.color.y, src.color.z, 1.0f});
-            }
         }
     }
 
@@ -1900,6 +1895,7 @@ void RendererUI::UpdateLive(Scene& scene) {
     constexpr unsigned targetsUs[]{600,700,750};
     pose.targetUs=targetsUs[liveTargetIndex_];
     pose.hz=liveHz_;
+    pose.directDelaySize=static_cast<unsigned>(liveDelaySize_);
     for (unsigned i=0;i<Capacity;++i) {
         const auto id=live_->ids[i];
         if (id) pose.emitters[i]={id,sources.At(id).ToEmitter(pose.settings.rayOffset)};
@@ -1966,6 +1962,9 @@ void RendererUI::DrawTabAcoustics(Scene &scene, const FrameSubmission &frame) {
         ImGui::SliderFloat("Live ray capture cm", &liveCaptureCm_, 1.f, 7.5f, "%.1f", clamp);
         ImGui::SliderInt("IR target Hz", &liveHz_, 1, 20, "%d", clamp);
         ImGui::SliderInt("Crossfade ms", &fadeMs_, 20, 50, "%d", clamp);
+        ImGui::SliderInt("Direct delay size", &liveDelaySize_, 4096, int(acoustics::live::MaxDelaySize), "%d", clamp);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.0f m", liveDelaySize_ / float(acoustics::live::Rate) * m_acousticSettings.speedOfSound);
         const char* modes[] = {"Auto (CPU)", "Serial", "SSE2", "AVX2", "Budgeted GPU Real-Time"};
         const bool cudaReady=acoustics::live::CudaAvailable();
         ImGui::Combo("Live backend", &liveBackend_, modes, cudaReady ? 5 : 4);
