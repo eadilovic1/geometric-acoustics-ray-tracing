@@ -130,7 +130,7 @@ private:
     uint64_t liveRevision_ = 0, materialRevision_ = 0;
     bool lowLatency_=false;
     int liveBlockIndex_=0, liveTargetIndex_=2;
-    int liveHz_ = 8, liveRays_ = 2048, fadeMs_ = 35, liveBackend_ = 0;
+    int liveHz_ = 8, liveRays_ = 2048, fadeMs_ = 35, liveBackend_ = 0, liveDelaySize_ = 65536;
     bool liveOpenMP_ = false, liveDiagnostics_ = false;
     acoustics::SourceId movingId_ = 0;
     float lastOffset_ = 0;

@@ -18,6 +18,8 @@ struct GpuSample {
     float total,kernel,h2d,reset,d2h,submit,scene;
     unsigned uploaded,cleared;
 };
+inline constexpr unsigned MaxDelaySize = 131072;
+
 struct Snapshot {
     unsigned liveBlock=64, targetUs=750;
     bool whole=false, legacyWave=false;
@@ -27,7 +29,7 @@ struct Snapshot {
     Receiver listener;
     std::array<IdentifiedSource,Capacity> emitters{};
     Settings settings;
-    unsigned hz=8, fadeMs=35;
+    unsigned hz=8, fadeMs=35, directDelaySize=16384;
     uint64_t revision=0;
     Clock::time_point captured=Clock::now();
 };
@@ -40,7 +42,8 @@ struct Direct {
     Ear ears[2];
 };
 Direct ComputeDirect(const IdentifiedSource& source, const Receiver& receiver,
-                     const BVH& bvh, const Settings& cfg, Echogram& scratch);
+                     const BVH& bvh, const Settings& cfg, Echogram& scratch,
+                     unsigned maxDelaySamples = MaxDelaySize);
 
 class Space final : public Effect {
     struct State;
